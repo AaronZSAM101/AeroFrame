@@ -1,3 +1,4 @@
+use crate::process::BoundedCommand;
 use actix_web::{web, HttpResponse};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -189,7 +190,7 @@ fn write_exif_to_file(path: &FsPath, exif: &ExifData) -> Result<(), String> {
 
     let output = Command::new("exiftool")
         .args(&args)
-        .output()
+        .bounded_output()
         .map_err(|e| format!("failed to run exiftool: {e}"))?;
     if output.status.success() {
         Ok(())

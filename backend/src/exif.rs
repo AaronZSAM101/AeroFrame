@@ -1,3 +1,4 @@
+use crate::process::BoundedCommand;
 use crate::models::ExifData;
 use serde_json::Value;
 use std::{path::Path, process::Command};
@@ -227,7 +228,7 @@ fn extract_exif_with_exiftool(path: &Path) -> Option<ExifData> {
             "-Software",
         ])
         .arg(path)
-        .output()
+        .bounded_output()
         .ok()?;
 
     if !output.status.success() {

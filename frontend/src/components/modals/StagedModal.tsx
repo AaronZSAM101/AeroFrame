@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { App as AntdApp, Button, Modal } from 'antd';
 import { StageApi } from '../../api/stage';
 import { useAppDispatch, useAppSelector } from '../../store';
@@ -13,6 +13,8 @@ interface StagedModalProps {
 }
 
 export function StagedModal({ open, onClose, onReloadPhotos }: StagedModalProps) {
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const dispatch = useAppDispatch();
   const { message, modal } = AntdApp.useApp();
   const stagedOps = useAppSelector((state) => state.photos.stagedOps);
@@ -68,52 +70,63 @@ export function StagedModal({ open, onClose, onReloadPhotos }: StagedModalProps)
   };
 
   const handleApply = async () => {
-    if (readOnly) {
-      message.warning('当前为只读模式，管理操作已禁用');
-      return;
-    }
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
     try {
-      const result = await StageApi.apply();
-      message.success(`应用完成: ${result.applied} 个操作`);
-      if (result.pending) {
-        message.warning(`还有 ${result.pending} 个操作留在分批队列里`);
+      if (readOnly) {
+        message.warning('当前为只读模式，管理操作已禁用');
+        return;
       }
-      onClose();
-      onReloadPhotos();
-    } catch (error) {
-      const conflicts = stageConflicts(error);
-      if (conflicts.length) {
-        modal.warning({
-          title: `目标已存在，已拒绝覆盖（${conflicts.length} 个操作仍保留在分批）`,
-          content: (
-            <ul style={{ maxHeight: 220, overflowY: 'auto', paddingLeft: 20, margin: 0 }}>
-              {conflicts.map((conflict) => (
-                <li key={`${conflict.src}->${conflict.dst ?? ''}`}>
-                  {conflict.src} → {conflict.dst}
-                </li>
-              ))}
-            </ul>
-          ),
-          okText: '知道了',
-        });
-      } else {
-        message.error(`应用失败: ${errorText(error)}`);
+      try {
+        const result = await StageApi.apply();
+        message.success(`应用完成: ${result.applied} 个操作`);
+        if (result.pending) {
+          message.warning(`还有 ${result.pending} 个操作留在分批队列里`);
+        }
+        onClose();
+        onReloadPhotos();
+      } catch (error) {
+        const conflicts = stageConflicts(error);
+        if (conflicts.length) {
+          modal.warning({
+            title: `目标已存在，已拒绝覆盖（${conflicts.length} 个操作仍保留在分批）`,
+            content: (
+              <ul style={{ maxHeight: 220, overflowY: 'auto', paddingLeft: 20, margin: 0 }}>
+                {conflicts.map((conflict) => (
+                  <li key={`${conflict.src}->${conflict.dst ?? ''}`}>
+                    {conflict.src} → {conflict.dst}
+                  </li>
+                ))}
+              </ul>
+            ),
+            okText: '知道了',
+          });
+        } else {
+          message.error(`应用失败: ${errorText(error)}`);
+        }
+        // 中止批次时未完成的操作会退回队列，列表以后端为准
+        await refresh();
+        onReloadPhotos();
       }
-      // 中止批次时未完成的操作会退回队列，列表以后端为准
-      await refresh();
-      onReloadPhotos();
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
   };
 
   return (
     <Modal
       open={open}
-      onCancel={onClose}
+      onCancel={busy ? undefined : onClose}
+      closable={!busy}
+      keyboard={!busy}
+      maskClosable={!busy}
       title="分批操作"
       footer={[
-        <Button key="close" onClick={onClose}>关闭</Button>,
-        <Button key="clear" type="primary" onClick={handleClear}>清空所有</Button>,
-        <Button key="apply" type="primary" onClick={handleApply}>应用</Button>,
+        <Button key="close" disabled={busy} onClick={onClose}>关闭</Button>,
+        <Button key="clear" disabled={busy || readOnly} type="primary" onClick={handleClear}>清空所有</Button>,
+        <Button key="apply" loading={busy} disabled={readOnly || !stagedOps.length} type="primary" onClick={handleApply}>应用</Button>,
       ]}
       destroyOnHidden
     >
@@ -129,7 +142,7 @@ export function StagedModal({ open, onClose, onReloadPhotos }: StagedModalProps)
               </div>
               <div className="staged-item-actions">
                 {!readOnly && (
-                  <button type="button" onClick={() => handleRemove(op.id)}>删除</button>
+                  <button type="button" disabled={busy} onClick={() => handleRemove(op.id)}>删除</button>
                 )}
               </div>
             </div>

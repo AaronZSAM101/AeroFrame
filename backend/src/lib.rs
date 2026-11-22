@@ -13,3 +13,6 @@ pub mod spots;
 pub mod utils;
 
 pub use models::{AppState, ExifData, PhotoMeta};
+
+pub mod process;
+pub mod file_body;

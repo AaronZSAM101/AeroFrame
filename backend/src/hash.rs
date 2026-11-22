@@ -51,18 +51,22 @@ pub async fn hash_file(subpath: web::Path<String>, state: web::Data<AppState>) -
             Err(error) => return path_error_response(error),
         }
     };
+    let permit = match crate::decode::IMAGE_TASK_SLOTS.acquire().await {
+        Ok(permit) => permit,
+        Err(_) => return HttpResponse::ServiceUnavailable().finish(),
+    };
     let sha_hex = match sha256_file(&path).await {
         Ok(hash) => hash,
         Err(_) => return HttpResponse::NotFound().finish(),
     };
 
     // 感知哈希：8x8 平均哈希 (aHash)。RAW 要起 exiftool 取内嵌预览，别在事件循环线程上干
-    let img = match tokio::task::spawn_blocking(move || crate::decode::open_image(&path)).await {
+    let img = match tokio::task::spawn_blocking(move || { let _permit = permit; crate::decode::open_image(&path).map(|img| compute_ahash(&img)) }).await {
         Ok(Some(img)) => img,
         Ok(None) => return HttpResponse::UnprocessableEntity().finish(),
         Err(_) => return HttpResponse::InternalServerError().finish(),
     };
-    let ph = compute_ahash(&img);
+    let ph = img;
     let ph_hex = format!("{:016x}", ph);
 
     HttpResponse::Ok().json(json!({"sha256": sha_hex, "phash": ph_hex}))
@@ -98,6 +102,10 @@ pub async fn compare_photos(
             }
         }
     };
+    let permit = match crate::decode::IMAGE_TASK_SLOTS.acquire().await {
+        Ok(permit) => permit,
+        Err(_) => return HttpResponse::ServiceUnavailable().finish(),
+    };
     let sha_a = match sha256_file(&pa).await {
         Ok(hash) => hash,
         Err(_) => return HttpResponse::NotFound().body("a not found"),
@@ -108,10 +116,11 @@ pub async fn compare_photos(
     };
 
     // RAW 要起 exiftool 取内嵌预览，两张一起放到阻塞线程里解码
-    let (img_a, img_b) = match tokio::task::spawn_blocking(move || {
+    let (hash_a, hash_b) = match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         (
-            crate::decode::open_image(&pa),
-            crate::decode::open_image(&pb),
+            crate::decode::open_image(&pa).map(|img| image_hash_from_image(&img)),
+            crate::decode::open_image(&pb).map(|img| image_hash_from_image(&img)),
         )
     })
     .await
@@ -121,8 +130,6 @@ pub async fn compare_photos(
         Ok((_, None)) => return HttpResponse::UnprocessableEntity().body("b unreadable"),
         Err(_) => return HttpResponse::InternalServerError().finish(),
     };
-    let hash_a = image_hash_from_image(&img_a);
-    let hash_b = image_hash_from_image(&img_b);
     let same_file = sha_a == sha_b;
     let assessment = assess_similarity(hash_a, hash_b, same_file);
     HttpResponse::Ok().json(json!({

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { App as AntdApp, Button, Input, Modal } from 'antd';
 import { PhotosApi } from '../../api/photos';
 import { StageApi } from '../../api/stage';
@@ -26,6 +26,8 @@ function folderOptions(photos: Photo[], extra: string[] = []): string[] {
 }
 
 export function FileOpModal({ open, kind, src, photos, staged, onClose, onStaged }: FileOpModalProps) {
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const dispatch = useAppDispatch();
   const { message, modal } = AntdApp.useApp();
   const [newName, setNewName] = useState('');
@@ -89,62 +91,73 @@ export function FileOpModal({ open, kind, src, photos, staged, onClose, onStaged
     });
 
   const commit = async () => {
-    if (!kind || !src) return;
-    let target = '';
-    let replace = false;
-
-    if (kind === 'rename') {
-      const name = newName.trim();
-      if (!name) {
-        message.warning('请输入新文件名');
-        return;
-      }
-      if (name.includes('/') || name.includes('\\')) {
-        message.warning('重命名只允许修改文件名，不允许带路径');
-        return;
-      }
-      target = joinSubpath(parsed.folder, name);
-      if (target === src) {
-        message.warning('新文件名与原文件名相同');
-        return;
-      }
-      if (pathExists(target, src)) {
-        if (!(await askReplace(target))) return;
-        replace = true;
-      }
-    } else if (kind === 'move') {
-      target = joinSubpath(dstFolder, parsed.name);
-      if (target === src) {
-        message.warning('目标路径与原路径相同');
-        return;
-      }
-    } else {
-      target = dst.trim();
-      if (!target) {
-        message.warning('请输入目标');
-        return;
-      }
-    }
-
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
     try {
-      await StageApi.stage({ kind, src, dst: target, replace });
-      message.success('已加入分批');
-      onClose();
-      dispatch(clearSelection());
-      onStaged();
-    } catch (error) {
-      message.error(`加入分批失败: ${errorText(error)}`);
+      if (!kind || !src) return;
+      let target = '';
+      let replace = false;
+
+      if (kind === 'rename') {
+        const name = newName.trim();
+        if (!name) {
+          message.warning('请输入新文件名');
+          return;
+        }
+        if (name.includes('/') || name.includes('\\')) {
+          message.warning('重命名只允许修改文件名，不允许带路径');
+          return;
+        }
+        target = joinSubpath(parsed.folder, name);
+        if (target === src) {
+          message.warning('新文件名与原文件名相同');
+          return;
+        }
+        if (pathExists(target, src)) {
+          if (!(await askReplace(target))) return;
+          replace = true;
+        }
+      } else if (kind === 'move') {
+        target = joinSubpath(dstFolder, parsed.name);
+        if (target === src) {
+          message.warning('目标路径与原路径相同');
+          return;
+        }
+      } else {
+        target = dst.trim();
+        if (!target) {
+          message.warning('请输入目标');
+          return;
+        }
+      }
+
+      try {
+        await StageApi.stage({ kind, src, dst: target, replace });
+        message.success('已加入分批');
+        onClose();
+        dispatch(clearSelection());
+        onStaged();
+      } catch (error) {
+        message.error(`加入分批失败: ${errorText(error)}`);
+      }
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
   };
 
   return (
     <Modal
       open={open}
-      onCancel={onClose}
+      onCancel={busy ? undefined : onClose}
+      closable={!busy}
+      keyboard={!busy}
+      maskClosable={!busy}
       title={title}
       footer={[
-        <Button key="cancel" onClick={onClose}>取消</Button>,
-        <Button key="ok" type="primary" onClick={commit}>确定</Button>,
+        <Button key="cancel" disabled={busy} onClick={onClose}>取消</Button>,
+        <Button key="ok" loading={busy} type="primary" onClick={commit}>确定</Button>,
       ]}
       destroyOnHidden
     >
@@ -157,6 +170,7 @@ export function FileOpModal({ open, kind, src, photos, staged, onClose, onStaged
         <div className="modal-field">
           <span className="modal-field-label">新文件名:</span>
           <Input
+            disabled={busy}
             value={newName}
             placeholder="仅文件名，不含路径"
             onChange={(event) => setNewName(event.target.value)}
@@ -169,6 +183,7 @@ export function FileOpModal({ open, kind, src, photos, staged, onClose, onStaged
         <div className="modal-field">
           <span className="modal-field-label">目标文件夹:</span>
           <select
+          disabled={busy}
             value={dstFolder}
             onChange={(event) => setDstFolder(event.target.value)}
             style={{ width: '100%', marginBottom: 8 }}
@@ -189,6 +204,7 @@ export function FileOpModal({ open, kind, src, photos, staged, onClose, onStaged
         <div className="modal-field">
           <span className="modal-field-label">新名称/路径:</span>
           <Input
+            disabled={busy}
             value={dst}
             placeholder="新的文件名或路径"
             onChange={(event) => setDst(event.target.value)}

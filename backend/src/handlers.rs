@@ -1,3 +1,4 @@
+use crate::process::BoundedCommand;
 use actix_web::{http::header, web, HttpRequest, HttpResponse};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::PathBuf};
@@ -10,6 +11,9 @@ const MAX_THUMB_CACHE: usize = 2000;
 const MAX_PREVIEW_CACHE: usize = 50;
 
 /// 当缓存超出上限时驱逐条目（随机驱逐，简单有效）
+// 解码任务持有许可直到完成，客户端取消请求也不会提前释放容量。
+use crate::decode::IMAGE_TASK_SLOTS;
+
 fn evict_cache<V>(cache: &mut HashMap<String, V>, max_size: usize) {
     while cache.len() > max_size {
         if let Some(key) = cache.keys().next().cloned() {
@@ -87,7 +91,7 @@ fn lens_model_from_exiftool(path: &std::path::Path) -> Option<String> {
     let output = std::process::Command::new("exiftool")
         .args(["-j", "-LensModel", "-Lens", "-Composite:LensID"])
         .arg(path)
-        .output()
+        .bounded_output()
         .ok()?;
     if !output.status.success() {
         return None;
@@ -428,7 +432,7 @@ pub async fn lens_model_for_photo(
                 .arg("kMDItemLensModel")
                 .arg("-raw")
                 .arg(&path)
-                .output()
+                .bounded_output()
                 .ok()?;
             if !output.status.success() {
                 return None;
@@ -472,6 +476,7 @@ pub async fn list_photos(q: web::Query<PhotosQuery>, state: web::Data<AppState>)
         .await
         .unwrap_or_default();
     let scan_elapsed = started.elapsed();
+    tracing::debug!(elapsed_ms = scan_elapsed.as_millis(), "list_photos scan completed");
     let scan_errors = outcome.errors;
     let truncated = outcome.truncated;
     let entries = outcome.entries;
@@ -749,7 +754,14 @@ pub async fn ocr_photo_reg(req: web::Json<OcrRegRequest>, state: web::Data<AppSt
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_string();
-    let outcome = tokio::task::spawn_blocking(move || crate::registration::ocr_file(&path)).await;
+    let permit = match IMAGE_TASK_SLOTS.acquire().await {
+        Ok(permit) => permit,
+        Err(_) => return HttpResponse::ServiceUnavailable().finish(),
+    };
+    let outcome = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        crate::registration::ocr_file(&path)
+    }).await;
     let regs = match outcome {
         Ok(Ok(regs)) => regs,
         Ok(Err(message)) => {
@@ -852,9 +864,13 @@ pub async fn serve_photo(subpath: web::Path<String>, state: web::Data<AppState>)
             Err(error) => return path_error_response(error),
         }
     };
-    let data = match fs::read(&path).await {
-        Ok(d) => d,
+    let file = match fs::File::open(&path).await {
+        Ok(file) => file,
         Err(_) => return HttpResponse::NotFound().finish(),
+    };
+    let len = match file.metadata().await {
+        Ok(metadata) => metadata.len(),
+        Err(_) => return HttpResponse::InternalServerError().finish(),
     };
     let mime = mime_guess::from_path(&path)
         .first_or_octet_stream()
@@ -863,7 +879,9 @@ pub async fn serve_photo(subpath: web::Path<String>, state: web::Data<AppState>)
     HttpResponse::Ok()
         .content_type(mime)
         .insert_header((header::CACHE_CONTROL, "public, max-age=31536000, immutable"))
-        .body(data)
+        .message_body(crate::file_body::FileBody::new(file, len))
+        .map(|response| response.map_into_boxed_body())
+        .unwrap_or_else(|_| HttpResponse::InternalServerError().finish())
 }
 
 /// 提供缩略图（400px JPEG，内存缓存）
@@ -906,7 +924,14 @@ pub async fn serve_thumb(
         return response;
     }
 
+    let permit = match IMAGE_TASK_SLOTS.acquire().await {
+        Ok(permit) => permit,
+        Err(_) => return HttpResponse::ServiceUnavailable()
+            .insert_header((header::RETRY_AFTER, "1"))
+            .body("image decoding busy"),
+    };
     let thumb_data = match tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ()> {
+        let _permit = permit;
         let img = crate::decode::open_image(&path).ok_or(())?;
         let thumb = img.thumbnail(400, 400);
         let mut buf = Vec::new();
@@ -979,7 +1004,14 @@ pub async fn serve_preview(subpath: web::Path<String>, state: web::Data<AppState
         }
     }
 
+    let permit = match IMAGE_TASK_SLOTS.acquire().await {
+        Ok(permit) => permit,
+        Err(_) => return HttpResponse::ServiceUnavailable()
+            .insert_header((header::RETRY_AFTER, "1"))
+            .body("image decoding busy"),
+    };
     let result = match tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, String), ()> {
+        let _permit = permit;
         // RAW 的原始字节浏览器画不出来，只能走解码出来的内嵌预览，跳过头部探测
         if !crate::decode::is_raw(&path) {
             // 廉价的头部探测：当图片已经足够小时避免完整解码

@@ -9,6 +9,7 @@
 //! 输出保持原样的分隔形态（`N719AN` 不加横杠，`B-1357` 保留横杠），
 //! 比对时用 [`normalize`] 去掉横杠和大小写差异。
 
+use crate::process::BoundedCommand;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -192,10 +193,8 @@ pub fn ocr_available() -> bool {
     *OK.get_or_init(|| {
         std::process::Command::new("tesseract")
             .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
+            .bounded_output()
+            .map(|output| output.status.success())
             .unwrap_or(false)
     })
 }
@@ -212,7 +211,7 @@ pub fn ocr_file(path: &Path) -> Result<Vec<String>, String> {
         .unwrap_or("photo")
         .to_ascii_lowercase()
         .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
-    let tmp: PathBuf = std::env::temp_dir().join(format!("pv-ocr-{stem}-{}.png", std::process::id()));
+    let tmp: PathBuf = std::env::temp_dir().join(format!("pv-ocr-{stem}-{}.png", uuid::Uuid::new_v4()));
     small
         .save(&tmp)
         .map_err(|e| format!("临时图片写不出来：{e}"))?;
@@ -221,9 +220,9 @@ pub fn ocr_file(path: &Path) -> Result<Vec<String>, String> {
         .arg("stdout")
         // psm 11 = 稀疏文字：机身号是画面里孤立的一小串字，不是整页文档
         .args(["--psm", "11"])
-        .output()
-        .map_err(|e| format!("调用 tesseract 失败：{e}"))?;
+        .bounded_output();
     let _ = std::fs::remove_file(&tmp);
+    let text = text.map_err(|e| format!("调用 tesseract 失败：{e}"))?;
     if !text.status.success() {
         return Err(format!(
             "tesseract 退出码 {:?}：{}",

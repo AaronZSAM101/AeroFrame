@@ -4,6 +4,7 @@
 //! 都会在 RAW 里内嵌一张自己处理过的 JPEG（相机背面回放和 macOS 预览用的就是它）。
 //! 所以这里统一用 exiftool 把内嵌预览取出来当解码结果：
 //! 列表、缩略图、预览、感知哈希拿到的是同一份像素，不会出现两套哈希互相对不上的情况。
+use crate::process::BoundedCommand;
 use std::path::Path;
 use std::process::Command;
 
@@ -28,9 +29,55 @@ pub fn is_raw(path: &Path) -> bool {
 }
 
 /// 读出一张照片可用于渲染的位图。RAW 走内嵌预览，其余交给 image。
+pub static IMAGE_TASK_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+fn decode_reader<R: std::io::BufRead + std::io::Seek>(
+    reader: image::io::Reader<R>,
+) -> Option<DynamicImage> {
+    let format = reader.format()?;
+    let mut input = reader.into_inner();
+    let start = input.stream_position().ok()?;
+    let (width, height) = image::io::Reader::with_format(&mut input, format)
+        .into_dimensions()
+        .ok()?;
+    input.seek(std::io::SeekFrom::Start(start)).ok()?;
+    if u64::from(width) * u64::from(height) > 80_000_000 {
+        return None;
+    }
+    let mut reader = image::io::Reader::with_format(input, format);
+    let mut limits = image::io::Limits::default();
+    limits.max_image_width = Some(20000);
+    limits.max_image_height = Some(20000);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
 pub fn open_image(path: &Path) -> Option<DynamicImage> {
+    static SLOTS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+    static WAKE: std::sync::Condvar = std::sync::Condvar::new();
+    let mut active = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+    while *active >= 4 {
+        active = WAKE.wait(active).unwrap_or_else(|e| e.into_inner());
+    }
+    *active += 1;
+    drop(active);
+    struct Permit;
+    impl Drop for Permit {
+        fn drop(&mut self) {
+            *SLOTS.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+            WAKE.notify_one();
+        }
+    }
+    let _permit = Permit;
+
     if !is_raw(path) {
-        return image::open(path).ok();
+        return decode_reader(
+            image::io::Reader::open(path)
+                .ok()?
+                .with_guessed_format()
+                .ok()?,
+        );
     }
     if let Some(img) = embedded_preview(path) {
         return Some(img);
@@ -38,13 +85,21 @@ pub fn open_image(path: &Path) -> Option<DynamicImage> {
     // 扩展名是 RAW 却读不到内嵌预览时按文件内容再试一次：
     // image::open 用扩展名选解码器，`.CR2` 这种它直接拒收，
     // 而导出改名、云盘里塞个 JPEG 的情况其实是有像素的。
-    let bytes = std::fs::read(path).ok()?;
-    image::load_from_memory(&bytes).ok()
+    decode_reader(
+        image::io::Reader::open(path)
+            .ok()?
+            .with_guessed_format()
+            .ok()?,
+    )
 }
 
 fn embedded_preview(path: &Path) -> Option<DynamicImage> {
     let bytes = embedded_preview_bytes(path)?;
-    image::load_from_memory(&bytes).ok()
+    decode_reader(
+        image::io::Reader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?,
+    )
 }
 
 fn embedded_preview_bytes(path: &Path) -> Option<Vec<u8>> {
@@ -65,7 +120,7 @@ fn exiftool_binary(path: &Path, tag: &str) -> Option<Vec<u8>> {
         .arg("-q")
         .arg(tag)
         .arg(path)
-        .output()
+        .bounded_output()
         .ok()?;
     if !output.status.success() || output.stdout.is_empty() {
         return None;
@@ -76,6 +131,14 @@ fn exiftool_binary(path: &Path, tag: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_oversized_dimensions_before_decoding() {
+        let path = std::env::temp_dir().join(format!("pv-size-{}.png", uuid::Uuid::new_v4()));
+        image::DynamicImage::new_rgb8(20001, 1).save(&path).unwrap();
+        assert!(open_image(&path).is_none());
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn recognises_raw_by_extension() {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { App as AntdApp, Button, Modal } from 'antd';
 import { PhotosApi } from '../../api/photos';
 import { StageApi } from '../../api/stage';
@@ -23,6 +23,8 @@ function folderOptions(photos: Photo[], extra: string[] = []): string[] {
 }
 
 export function BulkMoveModal({ open, photos, selected, onClose, onStaged }: BulkMoveModalProps) {
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const dispatch = useAppDispatch();
   const { message } = AntdApp.useApp();
   const [dstFolder, setDstFolder] = useState('');
@@ -49,37 +51,48 @@ export function BulkMoveModal({ open, photos, selected, onClose, onStaged }: Bul
   }, [open]);
 
   const commit = async () => {
-    if (!selected.length) {
-      message.warning('请先选择要移动的照片');
-      return;
-    }
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
     try {
-      for (const source of selected) {
-        const parsed = splitSubpath(source);
-        await StageApi.stage({
-          kind: 'move',
-          src: source,
-          dst: joinSubpath(dstFolder, parsed.name),
-        });
+      if (!selected.length) {
+        message.warning('请先选择要移动的照片');
+        return;
       }
-      dispatch(clearSelection());
-      onStaged();
-      message.success('已加入分批（移动）');
-      onClose();
-    } catch (error) {
-      message.error(`批量移动失败: ${errorText(error)}`);
-      onStaged();
+      try {
+        for (const source of selected) {
+          const parsed = splitSubpath(source);
+          await StageApi.stage({
+            kind: 'move',
+            src: source,
+            dst: joinSubpath(dstFolder, parsed.name),
+          });
+        }
+        dispatch(clearSelection());
+        onStaged();
+        message.success('已加入分批（移动）');
+        onClose();
+      } catch (error) {
+        message.error(`批量移动失败: ${errorText(error)}`);
+        onStaged();
+      }
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
   };
 
   return (
     <Modal
       open={open}
-      onCancel={onClose}
+      onCancel={busy ? undefined : onClose}
+      closable={!busy}
+      keyboard={!busy}
+      maskClosable={!busy}
       title="批量移动"
       footer={[
-        <Button key="cancel" onClick={onClose}>取消</Button>,
-        <Button key="ok" type="primary" onClick={commit}>确定</Button>,
+        <Button key="cancel" disabled={busy} onClick={onClose}>取消</Button>,
+        <Button key="ok" loading={busy} type="primary" onClick={commit}>确定</Button>,
       ]}
       destroyOnHidden
     >
@@ -90,6 +103,7 @@ export function BulkMoveModal({ open, photos, selected, onClose, onStaged }: Bul
       <div className="modal-field">
         <span className="modal-field-label">目标文件夹:</span>
         <select
+          disabled={busy}
           value={dstFolder}
           onChange={(event) => setDstFolder(event.target.value)}
           style={{ width: '100%', marginBottom: 8 }}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntdApp } from 'antd';
+import { App as AntdApp, Button } from 'antd';
 import type { MouseEvent } from 'react';
 import { PhotosApi } from '../api/photos';
 import { SpotsApi } from '../api/spots';
@@ -84,6 +84,8 @@ export function GalleryPage() {
   const photos = useAppSelector((state) => state.photos.photos);
   const stagedOps = useAppSelector((state) => state.photos.stagedOps);
   const selected = useAppSelector((state) => state.photos.selected);
+  const selectedLive = useRef(selected);
+  selectedLive.current = selected;
   const anchor = useAppSelector((state) => state.photos.anchor);
 
   const currentSort = useAppSelector((state) => state.app.currentSort);
@@ -101,6 +103,9 @@ export function GalleryPage() {
   const liveryLoading = useAppSelector((state) => state.livery.loading);
   const liveryAttempted = useAppSelector((state) => state.livery.attempted);
 
+  const [deleting, setDeleting] = useState(false);
+  const deletingRef = useRef(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [searchValue, setSearchValue] = useState(searchTerm);
   const [viewerSp, setViewerSp] = useState<string | null>(null);
   const [routeReady, setRouteReady] = useState(false);
@@ -204,6 +209,7 @@ export function GalleryPage() {
         ]);
         list = result.photos;
         if (seq !== loadSeqRef.current) return [];
+        setLoadError(null);
         dispatch(setPhotos(list));
         dispatch(setLoading({ progress: 100 }));
         if (result.scanErrors > 0) {
@@ -223,7 +229,7 @@ export function GalleryPage() {
         }
       } catch (error) {
         if (seq === loadSeqRef.current) {
-          dispatch(setLoading({ message: `加载失败: ${errorText(error)}` }));
+          setLoadError(errorText(error));
         }
       }
       if (seq === loadSeqRef.current) hideLoadingLater(300);
@@ -489,6 +495,23 @@ export function GalleryPage() {
     setSetDirOpen(true);
   };
 
+  const deleteSelection = async (targets: string[]) => {
+    if (readOnly || deletingRef.current || !targets.length) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    const completed = new Set<string>();
+    try {
+      for (const sp of targets) {
+        if (await stageDelete(sp)) completed.add(sp);
+      }
+      dispatch(setSelection({ selected: selectedLive.current.filter((sp) => !completed.has(sp)), anchor: null }));
+      if (completed.size) message.success(`已暂存删除 ${completed.size} 张照片`);
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
+    }
+  };
+
   // ── 右键菜单 ────────────────────────────────────────────────────────────
   const handleContextMenu = (event: MouseEvent<HTMLDivElement>, entry: GalleryCardEntry) => {
     event.preventDefault();
@@ -516,7 +539,7 @@ export function GalleryPage() {
         separatorBefore: true,
       });
       if (!bulk) items.push({ kind: 'move', label: '移动' });
-      items.push({ kind: 'copy', label: '复制' });
+      if (!bulk) items.push({ kind: 'copy', label: '复制' });
     }
     if (!items.length) {
       setMenu(CLOSED_MENU);
@@ -542,11 +565,9 @@ export function GalleryPage() {
       if (!srcs.length) return;
       if (kind === 'compare') setCompareOpen(true);
       else if (kind === 'delete') {
-        for (const sp of srcs) await stageDelete(sp);
+        await deleteSelection(srcs);
       } else if (kind === 'move') setBulkMoveOpen(true);
-      else if (kind === 'copy') {
-        message.info(`批量复制 (${srcs.length} 个文件)：请逐一处理`);
-      }
+
       return;
     }
 
@@ -659,8 +680,18 @@ export function GalleryPage() {
             />
           ))}
         </div>
-        <EmptyState visible={!filtered.length} />
+        <EmptyState visible={!!loadError || !filtered.length} error={loadError} searching={!!searchTerm} onRetry={() => void loadPhotos()} />
       </div>
+
+      {selected.length > 0 && (
+        <div className="selection-actions" role="toolbar" aria-label="已选照片操作">
+          <span aria-live="polite">已选 {selected.length} 张</span>
+          {!readOnly && <Button size="small" disabled={deleting} onClick={() => setBulkMoveOpen(true)}>移动</Button>}
+          {!readOnly && <Button size="small" danger loading={deleting} onClick={() => void deleteSelection([...selected])}>暂存删除</Button>}
+          {selected.length === 2 && <Button size="small" disabled={deleting} onClick={() => setCompareOpen(true)}>对比</Button>}
+          <Button size="small" disabled={deleting} onClick={() => dispatch(setSelection({ selected: [], anchor: null }))}>取消选择</Button>
+        </div>
+      )}
 
       <Viewer
         open={!!viewerPhoto}

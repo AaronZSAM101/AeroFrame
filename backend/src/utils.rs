@@ -237,6 +237,22 @@ struct ShardScan {
 /// 路径先排序，`max_photos` 截的是排在前面的固定一批，同一库每次返回同一批条目；
 /// 超出上限的路径不再 stat，保留原来“扫到上限即停”的行为。
 pub fn collect_photo_entries(photos_dir: PathBuf, max_photos: Option<usize>) -> ScanOutcome {
+    static SCAN_POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    let pool = SCAN_POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .thread_name(|i| format!("photo-scan-{i}"))
+            .build()
+            .map_err(|error| tracing::warn!("Failed to create scan pool: {error}"))
+            .ok()
+    });
+    match pool {
+        Some(pool) => pool.install(|| collect_photo_entries_inner(photos_dir, max_photos)),
+        None => collect_photo_entries_inner(photos_dir, max_photos),
+    }
+}
+
+fn collect_photo_entries_inner(photos_dir: PathBuf, max_photos: Option<usize>) -> ScanOutcome {
     use rayon::prelude::*;
 
     let photos_root = photos_dir;
@@ -358,6 +374,43 @@ mod tests {
 
     fn subpaths(outcome: &ScanOutcome) -> Vec<String> {
         outcome.entries.iter().map(|e| e.subpath.clone()).collect()
+    }
+
+    #[test]
+    fn scan_completes_while_global_workers_are_occupied() {
+        use std::sync::{mpsc, Arc, Condvar, Mutex};
+        use std::time::Duration;
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let workers = rayon::current_num_threads();
+        for _ in 0..workers {
+            let release = release.clone();
+            let ready_tx = ready_tx.clone();
+            rayon::spawn(move || {
+                let (lock, wake) = &*release;
+                let mut done = lock.lock().unwrap();
+                ready_tx.send(()).unwrap();
+                while !*done {
+                    done = wake.wait(done).unwrap();
+                }
+            });
+        }
+        for _ in 0..workers {
+            ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        let tmp = TempDir::new();
+        write_file(tmp.0.join("sample.jpg"), b"x").unwrap();
+        let root = tmp.0.clone();
+        let (tx, rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            tx.send(collect_photo_entries(root, None).entries.len()).unwrap();
+        });
+        let result = rx.recv_timeout(Duration::from_secs(5));
+        let (lock, wake) = &*release;
+        *lock.lock().unwrap() = true;
+        wake.notify_all();
+        thread.join().unwrap();
+        assert_eq!(result.unwrap(), 1);
     }
 
     #[test]

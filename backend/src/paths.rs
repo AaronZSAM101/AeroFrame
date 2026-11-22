@@ -32,7 +32,10 @@ pub enum PathError {
 
 /// 扫描器与读写接口共用的保留目录规则。
 pub fn is_reserved_component(name: &str) -> bool {
-    name == cache_paths::STATE_DIR_NAME || name == TRASH_DIR_NAME || name.starts_with('@')
+    name == cache_paths::STATE_DIR_NAME
+        || name.starts_with(".photo_viewer_")
+        || name == TRASH_DIR_NAME
+        || name.starts_with('@')
 }
 
 /// 用户可寻址的相对路径：全部是普通组件，且不触碰保留目录。
@@ -217,6 +220,17 @@ mod tests {
         assert!(!is_user_rel_path("Alpha/.photo_viewer/meta.json"));
         assert!(!is_user_rel_path(".trash/0123456789abcdef0123456789abcdef"));
         assert!(!is_user_rel_path("@eaDir/thumb.jpg"));
+    }
+
+    #[tokio::test]
+    async fn legacy_state_files_are_not_user_addressable() {
+        let tmp = TempDir::new();
+        for name in [".photo_viewer_meta.json", ".photo_viewer_hash_cache.json", ".photo_viewer_exif_overrides.json"] {
+            write(tmp.0.join(name), "private state").unwrap();
+            assert!(!is_user_rel_path(name));
+            assert_eq!(resolve_user_file(&tmp.0, name).await, Err(PathError::Invalid));
+            assert_eq!(validate_destination(&tmp.0, name).await, Err(PathError::Invalid));
+        }
     }
 
     #[test]

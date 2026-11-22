@@ -1,8 +1,11 @@
 interface EmptyStateProps {
   visible: boolean;
+  error?: string | null;
+  searching?: boolean;
+  onRetry?: () => void;
 }
 
-export function EmptyState({ visible }: EmptyStateProps) {
+export function EmptyState({ visible, error, searching, onRetry }: EmptyStateProps) {
   return (
     <div id="empty" style={{ display: visible ? 'flex' : 'none' }}>
       <svg width="52" height="52" fill="none" stroke="currentColor" strokeWidth="1.2" viewBox="0 0 24 24">
@@ -10,9 +13,9 @@ export function EmptyState({ visible }: EmptyStateProps) {
         <circle cx="8.5" cy="8.5" r="1.5" />
         <path d="M21 15l-5-5L5 21" />
       </svg>
-      <h2>没有找到照片</h2>
-      <p>请将照片目录挂载到容器的 <code>/photos</code> 路径</p>
-      <code>podman run -v /你的照片目录:/photos:ro -p 3000:3000 photo-viewer</code>
+      <h2>{error ? '照片加载失败' : searching ? '没有匹配的照片' : '图库为空'}</h2>
+      <p>{error || (searching ? '试试其他关键词或清除搜索。' : '请检查照片目录是否已挂载，以及目录内是否有支持的照片。')}</p>
+      {error && <button type="button" onClick={onRetry}>重试</button>}
     </div>
   );
 }
