@@ -47,8 +47,8 @@ export function gpsFromSpotExif(exif: ExifData): Partial<ExifData> {
 export function formatSpot(spot: Spot): string {
   const lat = `${Math.abs(spot.lat).toFixed(4)}°${spot.lat < 0 ? 'S' : 'N'}`;
   const lon = `${Math.abs(spot.lon).toFixed(4)}°${spot.lon < 0 ? 'W' : 'E'}`;
-  const tail = spot.note?.trim() ? ` · ${spot.note.trim()}` : '';
-  return `${spot.name} · ${lat} ${lon}${tail}`;
+  const tail = spot.note?.trim() ? `，${spot.note.trim()}` : '';
+  return `${spot.name}，${lat} ${lon}${tail}`;
 }
 
 /** 照片自己的坐标（带 N/S/E/W 参照）折回有符号十进制，用来把「这张的坐标」抄进文件夹档案。 */

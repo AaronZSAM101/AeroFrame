@@ -7,12 +7,16 @@ declare module 'axios' {
   }
 }
 
+let desktopToken: string | null = null;
+export function setDesktopToken(token: string | null) { desktopToken = token; }
+
 const request = axios.create({
   baseURL: CONFIG.BACKEND_URL,
   timeout: 60000,
 });
 
 request.interceptors.request.use((config) => {
+  if (desktopToken) config.headers.set("X-AeroFrame-Token", desktopToken);
   // 与旧版 fetch(cache:'no-store') 对齐：API 响应不套用启发式缓存
   if ((config.method ?? 'get').toLowerCase() === 'get' && config.headers) {
     config.headers.set('Cache-Control', 'no-cache');

@@ -6,7 +6,7 @@ export function AppBrand() {
   const gradientId = useId();
 
   return (
-    <div className="logo" role="img" aria-label="AeroFrame 航影" title="AeroFrame · 航影">
+    <div className="logo" role="img" aria-label="AeroFrame 航影" title="AeroFrame 航影">
       <img className="brand-mark" src={brandMark} width="38" height="38" alt="" aria-hidden="true" />
       <span className="brand-lockup" aria-hidden="true">
         <svg className="brand-wordmark" viewBox="0 -211 1358 222" fill="none">

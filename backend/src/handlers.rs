@@ -180,6 +180,12 @@ pub fn resolve_frontend_dir() -> PathBuf {
 }
 
 fn frontend_index(frontend: &FrontendConfig) -> HttpResponse {
+    if let Some(bytes) = crate::desktop::asset("index.html") {
+        return HttpResponse::Ok()
+            .content_type("text/html; charset=utf-8")
+            .insert_header((header::CACHE_CONTROL, "no-cache"))
+            .body(bytes);
+    }
     match std::fs::read(frontend.dir.join("index.html")) {
         Ok(data) => HttpResponse::Ok()
             .content_type("text/html; charset=utf-8")
@@ -208,6 +214,15 @@ pub async fn serve_asset(
     if rel.is_empty() || !safe_subpath(&rel) {
         return HttpResponse::BadRequest().finish();
     }
+    if let Some(bytes) = crate::desktop::asset(&format!("assets/{rel}")) {
+        return HttpResponse::Ok()
+            .content_type(mime_guess::from_path(&rel).first_or_octet_stream().as_ref())
+            .insert_header((header::CACHE_CONTROL, "public, max-age=31536000, immutable"))
+            .body(bytes);
+    }
+    if crate::desktop::ENABLED {
+        return HttpResponse::NotFound().finish();
+    }
     let fs_path = frontend.dir.join("assets").join(&rel);
     match fs::read(&fs_path).await {
         Ok(data) => {
@@ -224,6 +239,17 @@ pub async fn serve_asset(
 /// 根目录静态文件（favicon.svg 等）
 async fn serve_root_file(frontend: &FrontendConfig, rel: &str) -> Option<HttpResponse> {
     if rel.is_empty() || rel.contains('/') || !safe_subpath(rel) {
+        return None;
+    }
+    if let Some(bytes) = crate::desktop::asset(rel) {
+        return Some(
+            HttpResponse::Ok()
+                .content_type(mime_guess::from_path(rel).first_or_octet_stream().as_ref())
+                .insert_header((header::CACHE_CONTROL, "no-cache"))
+                .body(bytes),
+        );
+    }
+    if crate::desktop::ENABLED {
         return None;
     }
     let fs_path = frontend.dir.join(rel);
@@ -265,6 +291,14 @@ pub async fn serve_spa(req: HttpRequest, frontend: web::Data<FrontendConfig>) ->
 /// 返回前端运行配置。认证通常由反向代理（如 oauth2-proxy）处理；
 /// 这里仅暴露应用级开关和代理传来的用户标识，方便 UI 做降级。
 pub async fn app_config(state: web::Data<AppState>, req: HttpRequest) -> HttpResponse {
+    let (ocr_available, exiftool_available) = tokio::task::spawn_blocking(|| {
+        (
+            crate::registration::ocr_available(),
+            crate::exif::exiftool_available(),
+        )
+    })
+    .await
+    .unwrap_or((false, false));
     let headers = req.headers();
     let user = headers
         .get("x-forwarded-user")
@@ -281,12 +315,16 @@ pub async fn app_config(state: web::Data<AppState>, req: HttpRequest) -> HttpRes
 
     HttpResponse::Ok().json(serde_json::json!({
         "readOnly": state.read_only,
+        "standalone": crate::desktop::ENABLED,
+        "needsLibrary": crate::desktop::ENABLED && *state.photos_dir.read().await == crate::desktop::data_dir().join("empty-library"),
+        "desktopToken": if crate::desktop::ENABLED { Some(crate::desktop::token()) } else { None },
         "version": env!("PHOTO_VIEWER_VERSION"),
         "versionSource": env!("PHOTO_VIEWER_VERSION_SOURCE"),
         "user": user,
         "email": email,
         // 前端据此决定「识别机号」按钮是灰的还是能点的，而不是等用户点下去才收到 503
-        "ocrAvailable": crate::registration::ocr_available(),
+        "ocrAvailable": ocr_available,
+        "exiftoolAvailable": exiftool_available,
         // 彩绘提醒有没有配数据源（AIRFRAME_URL / LIVERY_FEED_URL）；没配就只有关注清单
         "liveryConfigured": crate::livery::feed_configured(),
         // 用户没自己选过机场时的兜底，来自 LIVERY_DEFAULT_AIRPORT
@@ -336,10 +374,9 @@ pub async fn refresh_caches(state: web::Data<AppState>) -> HttpResponse {
 
     let bg_state = state.clone();
     tokio::spawn(async move {
-        let outcome =
-            tokio::task::spawn_blocking(move || collect_photo_entries(photos_dir, None))
-                .await
-                .unwrap_or_default();
+        let outcome = tokio::task::spawn_blocking(move || collect_photo_entries(photos_dir, None))
+            .await
+            .unwrap_or_default();
         let entries = outcome.entries;
         let total = entries.len();
         let errors = outcome.errors;
@@ -476,7 +513,10 @@ pub async fn list_photos(q: web::Query<PhotosQuery>, state: web::Data<AppState>)
         .await
         .unwrap_or_default();
     let scan_elapsed = started.elapsed();
-    tracing::debug!(elapsed_ms = scan_elapsed.as_millis(), "list_photos scan completed");
+    tracing::debug!(
+        elapsed_ms = scan_elapsed.as_millis(),
+        "list_photos scan completed"
+    );
     let scan_errors = outcome.errors;
     let truncated = outcome.truncated;
     let entries = outcome.entries;
@@ -508,10 +548,7 @@ pub async fn list_photos(q: web::Query<PhotosQuery>, state: web::Data<AppState>)
                 Some(c)
                     if c.mtime == e.mtime
                         && c.size == e.size
-                        && c.schema_version == META_CACHE_SCHEMA_VERSION
-                        && (has_display_exif(&c.exif)
-                            || c.exif.image_width.is_some()
-                            || c.exif.image_height.is_some()) =>
+                        && c.schema_version == META_CACHE_SCHEMA_VERSION =>
                 {
                     cached.insert(i, (c.exif.clone(), c.sort_key));
                     hits += 1;
@@ -706,6 +743,7 @@ pub async fn list_photos(q: web::Query<PhotosQuery>, state: web::Data<AppState>)
 
     // 扫描不是“返回数组就等于完整”：错误数量单独放在响应头里，界面据此提示
     HttpResponse::Ok()
+        .insert_header(("x-metadata-pending", total.saturating_sub(hits).to_string()))
         .insert_header(("x-scan-errors", scan_errors.len().to_string()))
         .insert_header(("x-scan-truncated", if truncated { "1" } else { "0" }))
         .json(photos)
@@ -724,7 +762,10 @@ pub struct OcrRegRequest {
 
 /// 对单张照片做机身文字识别。装了 tesseract 才有；结果按文件版本存进
 /// `.photo_viewer/reg_detect.json`，只在文件名读不出机号时补进列表。
-pub async fn ocr_photo_reg(req: web::Json<OcrRegRequest>, state: web::Data<AppState>) -> HttpResponse {
+pub async fn ocr_photo_reg(
+    req: web::Json<OcrRegRequest>,
+    state: web::Data<AppState>,
+) -> HttpResponse {
     if state.read_only {
         return HttpResponse::Forbidden().body("read-only mode enabled");
     }
@@ -761,7 +802,8 @@ pub async fn ocr_photo_reg(req: web::Json<OcrRegRequest>, state: web::Data<AppSt
     let outcome = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         crate::registration::ocr_file(&path)
-    }).await;
+    })
+    .await;
     let regs = match outcome {
         Ok(Ok(regs)) => regs,
         Ok(Err(message)) => {
@@ -785,9 +827,11 @@ pub async fn ocr_photo_reg(req: web::Json<OcrRegRequest>, state: web::Data<AppSt
     // 目录已切换就别把老库的识别结果写进新库的状态文件
     if state.dir_generation.load(Ordering::SeqCst) == generation {
         let snapshot = state.reg_detect.read().await.clone();
-        if let Err(e) =
-            crate::registration::persist_detect(&crate::cache_paths::reg_detect(&photos_dir), &snapshot)
-                .await
+        if let Err(e) = crate::registration::persist_detect(
+            &crate::cache_paths::reg_detect(&photos_dir),
+            &snapshot,
+        )
+        .await
         {
             tracing::warn!("机号识别结果落盘失败：{}", e);
         }
@@ -844,9 +888,11 @@ async fn cached_thumb(
         }
     }
 
-    let data = fs::read(&versioned_thumb_cache_path(photos_dir, cache_key, mtime, size))
-        .await
-        .ok()?;
+    let data = fs::read(&versioned_thumb_cache_path(
+        photos_dir, cache_key, mtime, size,
+    ))
+    .await
+    .ok()?;
     if cache_is_current() {
         let mut cache = state.thumb_cache.write().await;
         cache.insert(cache_key.to_string(), (mtime, size, data.clone()));
@@ -864,6 +910,9 @@ pub async fn serve_photo(subpath: web::Path<String>, state: web::Data<AppState>)
             Err(error) => return path_error_response(error),
         }
     };
+    if !crate::utils::is_supported_image(&path) {
+        return HttpResponse::NotFound().finish();
+    }
     let file = match fs::File::open(&path).await {
         Ok(file) => file,
         Err(_) => return HttpResponse::NotFound().finish(),
@@ -878,6 +927,7 @@ pub async fn serve_photo(subpath: web::Path<String>, state: web::Data<AppState>)
     // URL 里的 ?v= 已经唯一标识了文件版本，替换照片会产生新 URL
     HttpResponse::Ok()
         .content_type(mime)
+        .insert_header(("X-Content-Type-Options", "nosniff"))
         .insert_header((header::CACHE_CONTROL, "public, max-age=31536000, immutable"))
         .message_body(crate::file_body::FileBody::new(file, len))
         .map(|response| response.map_into_boxed_body())
@@ -902,8 +952,15 @@ pub async fn serve_thumb(
     };
 
     if let Some((hint_mtime, hint_size)) = version_hint(&req) {
-        if let Some(response) =
-            cached_thumb(&state, &photos_dir, generation, &cache_key, hint_mtime, hint_size).await
+        if let Some(response) = cached_thumb(
+            &state,
+            &photos_dir,
+            generation,
+            &cache_key,
+            hint_mtime,
+            hint_size,
+        )
+        .await
         {
             return response;
         }
@@ -926,9 +983,11 @@ pub async fn serve_thumb(
 
     let permit = match IMAGE_TASK_SLOTS.acquire().await {
         Ok(permit) => permit,
-        Err(_) => return HttpResponse::ServiceUnavailable()
-            .insert_header((header::RETRY_AFTER, "1"))
-            .body("image decoding busy"),
+        Err(_) => {
+            return HttpResponse::ServiceUnavailable()
+                .insert_header((header::RETRY_AFTER, "1"))
+                .body("image decoding busy")
+        }
     };
     let thumb_data = match tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ()> {
         let _permit = permit;
@@ -1006,9 +1065,11 @@ pub async fn serve_preview(subpath: web::Path<String>, state: web::Data<AppState
 
     let permit = match IMAGE_TASK_SLOTS.acquire().await {
         Ok(permit) => permit,
-        Err(_) => return HttpResponse::ServiceUnavailable()
-            .insert_header((header::RETRY_AFTER, "1"))
-            .body("image decoding busy"),
+        Err(_) => {
+            return HttpResponse::ServiceUnavailable()
+                .insert_header((header::RETRY_AFTER, "1"))
+                .body("image decoding busy")
+        }
     };
     let result = match tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, String), ()> {
         let _permit = permit;
@@ -1058,8 +1119,11 @@ pub async fn serve_preview(subpath: web::Path<String>, state: web::Data<AppState
 /// 管理接口：检查是否允许运行时切换照片目录（由环境变量控制）
 pub async fn allow_runtime_dir_change(state: web::Data<AppState>) -> HttpResponse {
     let allowed = !state.read_only
-        && std::env::var("ALLOW_RUNTIME_DIR_CHANGE").unwrap_or_else(|_| "false".into()) == "true";
-    HttpResponse::Ok().json(serde_json::json!({"allowed": allowed}))
+        && (crate::desktop::ENABLED
+            || std::env::var("ALLOW_RUNTIME_DIR_CHANGE").unwrap_or_else(|_| "false".into())
+                == "true");
+    HttpResponse::Ok()
+        .json(serde_json::json!({"allowed": allowed, "nativePicker": crate::desktop::ENABLED}))
 }
 
 /// 管理接口：切换照片目录（仅在 ALLOW_RUNTIME_DIR_CHANGE=true 时允许）
@@ -1071,7 +1135,9 @@ pub async fn set_photos_dir(
         return HttpResponse::Forbidden().body("read-only mode enabled");
     }
 
-    if std::env::var("ALLOW_RUNTIME_DIR_CHANGE").unwrap_or_else(|_| "false".into()) != "true" {
+    if !crate::desktop::ENABLED
+        && std::env::var("ALLOW_RUNTIME_DIR_CHANGE").unwrap_or_else(|_| "false".into()) != "true"
+    {
         return HttpResponse::Forbidden().body("runtime dir change disabled");
     }
 
@@ -1088,8 +1154,9 @@ pub async fn set_photos_dir(
 
     // 待处理操作都是相对路径，换库后会把它们作用到另一个库上：要求先处理干净
     if !state.staged_ops.read().await.is_empty() {
-        return HttpResponse::Conflict()
-            .body("pending staged operations refer to the current directory; apply or clear them first");
+        return HttpResponse::Conflict().body(
+            "pending staged operations refer to the current directory; apply or clear them first",
+        );
     }
 
     // 更新状态并清空相关缓存。先换目录、再递增代数、最后清缓存：
@@ -1119,8 +1186,7 @@ pub async fn set_photos_dir(
     }
 
     // 机号识别结果跟着库走：新库没有 reg_detect.json 时 load_detect 返回空表，正好把旧库的清掉
-    let detected =
-        crate::registration::load_detect(&cache_paths::reg_detect(&p)).await;
+    let detected = crate::registration::load_detect(&cache_paths::reg_detect(&p)).await;
     {
         let mut g = state.reg_detect.write().await;
         *g = detected;
@@ -1140,5 +1206,30 @@ pub async fn set_photos_dir(
         *g = watched;
     }
 
+    if crate::desktop::ENABLED {
+        if let Err(error) = crate::desktop::remember(&p) {
+            tracing::warn!("Failed to remember library: {error}");
+        }
+    }
     HttpResponse::Ok().json(serde_json::json!({"ok": true, "path": path}))
+}
+
+pub async fn pick_folder(state: web::Data<AppState>) -> HttpResponse {
+    if !crate::desktop::ENABLED || state.read_only {
+        return HttpResponse::Forbidden().finish();
+    }
+    static PICKER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let Ok(permit) = PICKER.try_acquire() else {
+        return HttpResponse::Conflict().body("directory picker already open");
+    };
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        crate::desktop::pick_folder()
+    })
+    .await
+    {
+        Ok(Ok(path)) => HttpResponse::Ok().json(serde_json::json!({"path": path})),
+        Ok(Err(error)) => HttpResponse::ServiceUnavailable().body(error),
+        Err(_) => HttpResponse::InternalServerError().finish(),
+    }
 }

@@ -120,11 +120,11 @@ export function LiveryModal({ open, onClose, onSearchRegistration }: LiveryModal
     }
     const registration = form.registration.trim();
     if (!registration) {
-      message.warning('机号得写，例如「B-5487」');
+      message.warning('请输入机号，例如 B-5487');
       return;
     }
     if (!form.name.trim()) {
-      message.warning('给这台机起个名字，不然提醒里认不出');
+      message.warning('请输入名称，用于显示提醒');
       return;
     }
     setSaving(true);
@@ -146,7 +146,7 @@ export function LiveryModal({ open, onClose, onSearchRegistration }: LiveryModal
       );
       setEditing(null);
       setForm(EMPTY_FORM);
-      message.success(`已记住 ${saved.registration}`);
+      message.success(`已保存 ${saved.registration}`);
       // 分类是后端算的：关注表变了要重算一次，否则列表里还是老样子
       void loadFeed(true);
     } catch (requestError) {
@@ -177,7 +177,7 @@ export function LiveryModal({ open, onClose, onSearchRegistration }: LiveryModal
   const statusText = error
     ? error
     : feed?.message ||
-      (configured ? '还没拉到数据，按「刷新」试一次' : '没配排班数据源：容器的 AIRFRAME_URL / LIVERY_FEED_URL 空着');
+      (configured ? '暂无数据，请点击刷新' : '未配置排班数据源，请设置 AIRFRAME_URL 或 LIVERY_FEED_URL');
   const tone = error ? 'error' : feedTone(feed?.state);
 
   return (
@@ -198,7 +198,7 @@ export function LiveryModal({ open, onClose, onSearchRegistration }: LiveryModal
           onChange={(value: string) => dispatch(setAirport(value))}
           options={LIVERY_AIRPORTS.map((option) => ({
             value: option.code,
-            label: `${option.city} · ${option.name} ${option.code}`,
+            label: `${option.city} ${option.name} ${option.code}`,
           }))}
         />
         <Select
@@ -208,19 +208,19 @@ export function LiveryModal({ open, onClose, onSearchRegistration }: LiveryModal
           onChange={(value: number) => dispatch(setDayOffset(value))}
           options={DAY_OPTIONS.map((option) => ({
             value: option.value,
-            label: `${option.label} · ${dayValue(airport, option.value).slice(5)}`,
+            label: `${option.label} ${dayValue(airport, option.value).slice(5)}`,
           }))}
         />
         <Button size="small" loading={loading} disabled={!configured} onClick={() => void loadFeed(true)}>
           ↺ 刷新
         </Button>
-        <span className="livery-source">{feed ? `抓于 ${formatRetrievedAt(feed.retrievedAt)}` : '数据源未加载'}</span>
+        <span className="livery-source">{feed ? `更新于 ${formatRetrievedAt(feed.retrievedAt)}` : '数据源未加载'}</span>
       </div>
 
       <div className={`livery-status ${tone}`}>
         {statusText}
-        {feed && feed.state === 'ok' ? ` · ${alerts.length} 个值得拍` : ''}
-        {feed?.stale ? ' · 这是上一次留下的，不是最新' : ''}
+        {feed && feed.state === 'ok' ? `，${alerts.length} 个拍摄目标` : ''}
+        {feed?.stale ? '，当前显示缓存数据' : ''}
       </div>
 
       {counts.length > 0 && (
@@ -247,10 +247,10 @@ export function LiveryModal({ open, onClose, onSearchRegistration }: LiveryModal
 
       <div className="livery-list">
         {loading && !feed ? (
-          <p className="livery-empty">正在读他家的排班数据，慢的话是它在等接口……</p>
+          <p className="livery-empty">正在加载排班数据…</p>
         ) : visible.length === 0 ? (
           <p className="livery-empty">
-            {alerts.length ? '这个分类下今天没有目标' : '没有提醒：要么数据源没给航班，要么这些航班都不值得拍'}
+            {alerts.length ? '今天该分类下没有拍摄目标' : '暂无符合提醒条件的航班'}
           </p>
         ) : (
           visible.map((alert) => (
@@ -375,9 +375,9 @@ function LiveryRow({ alert, tz, watched, onSearch, onWatch }: LiveryRowProps) {
           {alert.name}
         </div>
         <div className="livery-sub">
-          {alert.flightNumber} · {alert.origin}→{alert.destination} · {alert.model}
-          {alert.airline ? ` · ${alert.airline}` : ''}
-          {alert.status ? ` · ${alert.status}` : ''}
+          {alert.flightNumber}，{alert.origin}→{alert.destination}，{alert.model}
+          {alert.airline ? `，${alert.airline}` : ''}
+          {alert.status ? `，${alert.status}` : ''}
         </div>
       </div>
       <span className="livery-reg">{alert.registration ?? '机号待定'}</span>

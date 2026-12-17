@@ -10,6 +10,7 @@ import {
   splitSubpath,
   subpath,
   thumbUrl,
+  viewerUrl,
 } from './paths';
 
 function photo(over: Partial<Photo> = {}): Photo {
@@ -98,5 +99,16 @@ describe('splitSubpath / joinSubpath', () => {
       const { folder, name } = splitSubpath(sp);
       expect(joinSubpath(folder, name)).toBe(sp);
     }
+  });
+});
+
+describe('viewerUrl', () => {
+  it('uses an embedded preview for camera RAW photos', () => {
+    const raw = photo({ filename: 'B-5218.CR3' });
+    expect(viewerUrl(raw)).toBe(previewUrl(raw));
+  });
+  it('keeps raster photos at their original URL', () => {
+    const raster = photo();
+    expect(viewerUrl(raster)).toBe(photoUrl(raster));
   });
 });

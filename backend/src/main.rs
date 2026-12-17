@@ -1,4 +1,4 @@
-use actix_web::{middleware::Compress, web, App, HttpServer};
+use actix_web::{dev::Service, middleware::Compress, web, App, HttpServer};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tokio::sync::RwLock;
 
@@ -153,7 +153,10 @@ fn photos_dir_from_env() -> PathBuf {
 async fn main() {
     // ops/backup-state.sh 用它算出缓存目录，避免脚本自己复刻一遍命名规则
     if std::env::args().nth(1).as_deref() == Some("--print-state-dir") {
-        println!("{}", cache_paths::state_dir(&photos_dir_from_env()).display());
+        println!(
+            "{}",
+            cache_paths::state_dir(&photos_dir_from_env()).display()
+        );
         return;
     }
 
@@ -164,9 +167,21 @@ async fn main() {
         )
         .init();
 
+    photo_viewer::desktop::prepare().expect("Failed to initialize AeroFrame settings");
     let photos_dir = photos_dir_from_env();
-    let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_string());
-    let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let port = std::env::var("PORT").unwrap_or_else(|_| {
+        if photo_viewer::desktop::ENABLED {
+            "0"
+        } else {
+            "3000"
+        }
+        .to_string()
+    });
+    let host = if photo_viewer::desktop::ENABLED {
+        "127.0.0.1".to_string()
+    } else {
+        std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string())
+    };
     let addr = format!("{}:{}", host, port);
     let tls_config_paths = match (
         std::env::var("HTTPS_CERT_PATH").ok(),
@@ -188,7 +203,7 @@ async fn main() {
         );
         eprintln!("   Mount your photo folder with -v /your/photos:/photos");
     }
-    if !frontend_dir.join("index.html").exists() {
+    if !photo_viewer::desktop::ENABLED && !frontend_dir.join("index.html").exists() {
         tracing::warn!(
             "Frontend build not found in {} (set FRONTEND_DIR or build frontend/)",
             frontend_dir.display()
@@ -427,9 +442,8 @@ async fn main() {
 
                 // 3. 拍快照并判断是否需要写盘。路径每次重新推导，
                 //    运行时切换照片目录后不会再写回旧目录。
-                let cache_path = cache_paths::meta_cache(
-                    &photos_dir_for_flush.read().await.clone(),
-                );
+                let cache_path =
+                    cache_paths::meta_cache(&photos_dir_for_flush.read().await.clone());
                 let snapshot = {
                     let guard = meta_cache.read().await;
                     guard.clone()
@@ -472,6 +486,19 @@ async fn main() {
         let frontend_data = frontend_data.clone();
         move || {
             App::new()
+                .wrap_fn(|req, srv| {
+                    let allowed = !photo_viewer::desktop::ENABLED
+                        || photo_viewer::desktop::request_allowed(req.request());
+                    let future = srv.call(req);
+                    async move {
+                        if !allowed {
+                            return Err(actix_web::error::ErrorForbidden(
+                                "local application access required",
+                            ));
+                        }
+                        future.await
+                    }
+                })
                 // 局域网/手机端的瓶颈是带宽：JSON 列表和 JS bundle 压缩后小一个数量级。
                 // 中间件按 content-type 自动跳过 image/*（JPEG/PNG 已自带压缩）。
                 .wrap(Compress::default())
@@ -485,6 +512,10 @@ async fn main() {
                 .service(
                     web::resource("/assets/{path:.*}").route(web::get().to(handlers::serve_asset)),
                 )
+                .service(
+                    web::resource("/api/admin/pick_folder")
+                        .route(web::post().to(handlers::pick_folder)),
+                )
                 .service(web::resource("/api/config").route(web::get().to(handlers::app_config)))
                 .service(
                     web::resource("/api/cache/refresh")
@@ -492,8 +523,7 @@ async fn main() {
                 )
                 .service(web::resource("/api/photos").route(web::get().to(handlers::list_photos)))
                 .service(
-                    web::resource("/api/scan/status")
-                        .route(web::get().to(handlers::scan_status)),
+                    web::resource("/api/scan/status").route(web::get().to(handlers::scan_status)),
                 )
                 .service(web::resource("/api/folders").route(web::get().to(handlers::list_folders)))
                 .service(
@@ -548,8 +578,7 @@ async fn main() {
                     web::resource("/api/exif/update").route(web::post().to(exif_edit::update_exif)),
                 )
                 .service(
-                    web::resource("/api/reg/ocr")
-                        .route(web::post().to(handlers::ocr_photo_reg)),
+                    web::resource("/api/reg/ocr").route(web::post().to(handlers::ocr_photo_reg)),
                 )
                 .service(
                     web::resource("/api/spots")
@@ -557,17 +586,10 @@ async fn main() {
                         .route(web::post().to(spots::save_spot)),
                 )
                 .service(
-                    web::resource("/api/spots/delete")
-                        .route(web::post().to(spots::delete_spot)),
+                    web::resource("/api/spots/delete").route(web::post().to(spots::delete_spot)),
                 )
-                .service(
-                    web::resource("/api/spot/apply")
-                        .route(web::post().to(spots::apply_spot)),
-                )
-                .service(
-                    web::resource("/api/livery/feed")
-                        .route(web::get().to(livery::feed)),
-                )
+                .service(web::resource("/api/spot/apply").route(web::post().to(spots::apply_spot)))
+                .service(web::resource("/api/livery/feed").route(web::get().to(livery::feed)))
                 .service(
                     web::resource("/api/livery/watch")
                         .route(web::get().to(livery::list_watchlist))
@@ -602,6 +624,19 @@ async fn main() {
     } else {
         server.bind(addr.as_str()).expect("Failed to bind")
     };
+    if photo_viewer::desktop::ENABLED {
+        let url = format!(
+            "{}://{}",
+            if use_https { "https" } else { "http" },
+            server.addrs()[0]
+        );
+        println!("AeroFrame: {url}");
+        if !std::env::args().any(|a| a == "--no-browser") {
+            if let Err(error) = photo_viewer::desktop::open_browser(&url) {
+                tracing::warn!("Open {url} in your browser: {error}");
+            }
+        }
+    }
     let server = server.run();
     let handle = server.handle();
 

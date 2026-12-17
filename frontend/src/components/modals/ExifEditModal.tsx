@@ -82,6 +82,7 @@ function splitDateTime(raw: string | null): { date: string; time: string } {
 
 export function ExifEditModal({ open, src, photo, onClose, onStaged }: ExifEditModalProps) {
   const { message } = AntdApp.useApp();
+  const exiftoolAvailable = useAppSelector((state) => state.app.exiftoolAvailable);
   const readOnly = useAppSelector((state) => state.app.readOnly);
   const [date, setDate] = useState('');
   const [time, setTime] = useState('');
@@ -150,7 +151,7 @@ export function ExifEditModal({ open, src, photo, onClose, onStaged }: ExifEditM
       width={760}
       footer={[
         <Button key="cancel" onClick={onClose}>取消</Button>,
-        <Button key="ok" type="primary" onClick={commit}>加入分批</Button>,
+        <Button key="ok" disabled={readOnly || !exiftoolAvailable} type="primary" onClick={commit}>加入分批</Button>,
       ]}
       destroyOnHidden
     >

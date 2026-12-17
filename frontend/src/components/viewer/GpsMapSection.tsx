@@ -410,7 +410,7 @@ export function GpsMapSection({
               </button>
             )}
             <span className="gps-aircraft-basis">
-              机长：窄体 40m · 宽体 65m · 自定义
+              机长：窄体 40m，宽体 65m，自定义
             </span>
             <label className="gps-custom-aircraft-length" title="按自定义机长测算所需焦段">
               <input
@@ -479,7 +479,7 @@ export function GpsMapSection({
       </div>
 
       <div className="gps-map-readout">
-        {data.latLabel} · {data.lonLabel}
+        {data.latLabel}，{data.lonLabel}
       </div>
       <div className="gps-map-source">{gpsProviderLabel(source)}</div>
     </div>

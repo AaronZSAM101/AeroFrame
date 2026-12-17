@@ -61,8 +61,12 @@ export interface BrowsePreferences {
 }
 
 export interface AppConfig {
+  standalone?: boolean;
+  needsLibrary?: boolean;
+  desktopToken?: string | null;
   readOnly?: boolean;
   ocrAvailable?: boolean;
+  exiftoolAvailable?: boolean;
   liveryConfigured?: boolean;
   defaultAirport?: string;
   version?: string | null;

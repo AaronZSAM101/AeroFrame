@@ -46,3 +46,10 @@ export function splitSubpath(sp: string): { folder: string; name: string } {
 export function joinSubpath(folder: string, name: string): string {
   return folder ? `${folder}/${name}` : name;
 }
+
+const RAW_EXTENSIONS = new Set(['3fr', 'arw', 'cr2', 'cr3', 'dng', 'iiq', 'kdc', 'mrw', 'nef', 'nrw', 'orf', 'pef', 'raf', 'raw', 'rw2', 'sr2', 'srf', 'x3f']);
+
+export function viewerUrl(photo: Photo): string {
+  const extension = photo.filename.split('.').pop()?.toLowerCase() ?? '';
+  return RAW_EXTENSIONS.has(extension) ? previewUrl(photo) : photoUrl(photo);
+}

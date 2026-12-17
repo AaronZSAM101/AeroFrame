@@ -101,8 +101,8 @@ describe('signedLatLon', () => {
 describe('formatSpot', () => {
   it('shows name, hemispheres and the note when there is one', () => {
     expect(formatSpot(spot({ lat: -33.9461, lon: 151.1772, note: '' }))).toBe(
-      '01 跑道北端 · 33.9461°S 151.1772°E',
+      '01 跑道北端，33.9461°S 151.1772°E',
     );
-    expect(formatSpot(spot({ note: '下午顺光' }))).toBe('01 跑道北端 · 22.9900°N 113.3700°E · 下午顺光');
+    expect(formatSpot(spot({ note: '下午顺光' }))).toBe('01 跑道北端，22.9900°N 113.3700°E，下午顺光');
   });
 });

@@ -37,24 +37,16 @@
   #search-box{width:130px !important}
   .stats{font-size:10px;max-width:220px;overflow:hidden;text-overflow:ellipsis}
 
-  /* 手机顶栏（AppHeader 的 compact 分支）：主操作一行，筛选一行 */
-  .app-header-compact{flex-wrap:wrap;gap:6px}
-  .app-header-compact .brand{width:100%;display:flex;flex-direction:row;align-items:center;gap:10px;min-width:0}
-  .app-header-compact .brand .stats{
-    margin-left:auto;
-    flex:0 1 auto;
-    min-width:0;
-    max-width:60%;
-    white-space:nowrap;
-    overflow:hidden;
-    text-overflow:ellipsis;
-  }
-  .app-header-compact .toolbar{flex:1 0 100%;width:auto;flex-wrap:nowrap;overflow:visible;gap:6px}
-  .app-header-compact .toolbar-search{flex:1 1 auto;width:auto;min-width:80px}
-  .app-header-compact .toolbar-more{flex:0 0 auto}
-  .app-header-compact .toolbar-filters{overflow-x:auto;overflow-y:hidden}
-  .app-header-compact .toolbar-filters .toolbar-select,
-  .app-header-compact .toolbar-filters .toolbar-select-wide{flex:1 1 auto;min-width:96px}
+  .header-main{flex-wrap:wrap;gap:8px}
+  .header-actions{gap:6px}
+  .app-header .header-main .toolbar-search{max-width:none}
+  .header-secondary{flex-wrap:wrap;gap:6px}
+  .header-secondary .toolbar{flex:1 1 100%;gap:8px;overflow-x:auto;overflow-y:hidden}
+  .header-secondary .toolbar-filter{flex:1 0 auto}
+  .header-secondary .stats{flex-basis:100%;text-align:left;max-width:none}
+  .toolbar-collapse{display:none}
+  .app-header .toolbar-filter .toolbar-select{min-width:80px;width:100%}
+  .app-header .toolbar-filter .toolbar-select-wide{min-width:140px;width:100%}
 
   #content{padding:10px}
   .folder-section{margin-bottom:20px}
@@ -318,9 +310,11 @@
 }
 
 @media (max-width: 560px){
-  /* 窄屏只保留徽章，释放品牌行空间给照片统计。 */
+  .app-header .header-main .toolbar-search{order:3;flex-basis:100%}
+  .app-header .toolbar-filter .toolbar-select{min-width:70px}
+  .app-header .toolbar-filter .toolbar-select-wide{min-width:130px}
+  /* 窄屏保留徽章，为主操作留出空间。 */
   .brand-lockup{display:none}
-  .app-header-compact .brand .stats{max-width:calc(100% - 44px)}
   #empty{padding:24px 14px}
   #empty p{font-size:11px}
   :root{--card-min:122px;--card-gap:7px}

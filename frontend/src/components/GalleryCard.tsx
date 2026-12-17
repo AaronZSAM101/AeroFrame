@@ -140,7 +140,7 @@ function GalleryCardInner({
       <div className="card-info">
         <div className="card-name" title={sp}>{photo.filename}</div>
         <div className="card-date">{fmtDate(photo.exif.date_taken)}</div>
-        <div className="card-meta">{metaBits.join(' · ')}</div>
+        <div className="card-meta">{metaBits.join('，')}</div>
       </div>
     </div>
   );

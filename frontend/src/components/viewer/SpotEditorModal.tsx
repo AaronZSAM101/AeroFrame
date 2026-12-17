@@ -78,7 +78,7 @@ export function SpotEditorModal({
     <Modal
       open={open}
       onCancel={onClose}
-      title={`拍摄点档案 · ${folder || '库根'}`}
+      title={`拍摄点档案：${folder || '库根'}`}
       width={560}
       footer={[
         <Button key="delete" danger disabled={!spot} onClick={onDelete}>

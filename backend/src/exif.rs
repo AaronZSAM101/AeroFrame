@@ -448,3 +448,10 @@ pub fn date_to_sort_key(s: Option<&str>) -> i64 {
         .parse()
         .unwrap_or(0)
 }
+
+/// ExifTool 的可选功能在进程启动后首次探测时确定。
+pub fn exiftool_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| std::process::Command::new("exiftool").arg("-ver").bounded_output()
+        .map(|output| output.status.success()).unwrap_or(false))
+}

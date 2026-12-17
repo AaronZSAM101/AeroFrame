@@ -145,14 +145,18 @@ fn record_stat_error(
     }
 }
 
+fn logical_path(path: &Path) -> Option<String> {
+    path.components().map(|component| component.as_os_str().to_str())
+        .collect::<Option<Vec<_>>>().map(|parts| parts.join("/"))
+}
+
 fn photo_entry(root: &Path, path: &Path, metadata: &std::fs::Metadata) -> Option<PhotoEntry> {
     let filename = path.file_name()?.to_str()?.to_string();
     let folder = path
         .parent()
         .and_then(|p| p.strip_prefix(root).ok())
-        .and_then(|p| p.to_str())
-        .unwrap_or("")
-        .to_string();
+        .and_then(logical_path)
+        .unwrap_or_default();
     let subpath = if folder.is_empty() {
         filename.clone()
     } else {
@@ -329,9 +333,8 @@ pub fn collect_photo_folders(photos_dir: PathBuf) -> Vec<String> {
             .path()
             .strip_prefix(&photos_root)
             .ok()
-            .and_then(|p| p.to_str())
+            .and_then(logical_path)
             .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
         else {
             continue;
         };
@@ -374,6 +377,17 @@ mod tests {
 
     fn subpaths(outcome: &ScanOutcome) -> Vec<String> {
         outcome.entries.iter().map(|e| e.subpath.clone()).collect()
+    }
+
+    #[test]
+    fn nested_paths_use_forward_slashes_on_every_platform() {
+        let root = TempDir::new();
+        let folder = root.0.join("Alpha").join("Beta");
+        create_dir_all(&folder).unwrap();
+        write_file(folder.join("sample.jpg"), b"x").unwrap();
+        let outcome = collect_photo_entries(root.0.clone(), None);
+        assert_eq!(outcome.entries[0].folder, "Alpha/Beta");
+        assert_eq!(outcome.entries[0].subpath, "Alpha/Beta/sample.jpg");
     }
 
     #[test]
@@ -472,6 +486,7 @@ mod tests {
         assert_eq!(outcome.errors[0].path, "");
     }
 
+    #[cfg(unix)]
     #[test]
     fn scan_ignores_symlinks_like_walkdir_without_follow_links() {
         let tmp = TempDir::new();

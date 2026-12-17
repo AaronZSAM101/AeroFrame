@@ -1,5 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
-import { Button, Dropdown, Input, Select } from 'antd';
+import { App, Button, Dropdown, Input, Select } from 'antd';
 import type { MenuProps } from 'antd';
 import { useAppDispatch, useAppSelector } from '../store';
 import { cycleThemeMode, setBaseView, setSort, setTimeScale } from '../store/appSlice';
@@ -25,8 +24,6 @@ const SCALE_OPTIONS = [
   { value: 'month', label: '按月' },
   { value: 'day', label: '按日' },
 ];
-
-const MOBILE_QUERY = '(max-width: 900px)';
 
 const THEME_ICON: Record<ThemeMode, string> = { auto: '◐', light: '☀', dark: '☾' };
 const THEME_LABEL: Record<ThemeMode, string> = { auto: '自动', light: '亮色', dark: '暗色' };
@@ -68,6 +65,7 @@ export function AppHeader({
   onSortChange,
 }: AppHeaderProps) {
   const dispatch = useAppDispatch();
+  const { modal } = App.useApp();
   const readOnly = useAppSelector((state) => state.app.readOnly);
   const version = useAppSelector((state) => state.app.version);
   const versionSource = useAppSelector((state) => state.app.versionSource);
@@ -83,7 +81,7 @@ export function AppHeader({
   const nextTheme = THEME_ORDER[(THEME_ORDER.indexOf(themeMode) + 1) % THEME_ORDER.length];
   const themeTitle = `当前：${THEME_LABEL[themeMode]}（点击切到 ${THEME_LABEL[nextTheme]}）`;
 
-  // 管理/工具入口：桌面端渲染成顶栏按钮，手机端收进「更多」菜单，两处共用同一份标签
+  // 低频工具统一收进菜单，目录作为主操作保留。
   const actions: {
     key: string;
     label: string;
@@ -102,7 +100,7 @@ export function AppHeader({
     {
       key: 'livery',
       label: `🎨 彩绘提醒${liveryCount ? ` (${liveryCount})` : ''}`,
-      title: '读他家机场的排班，提醒今天有哪些值得拍的机号',
+      title: '查看机场排班中的彩绘和关注机号',
       run: onOpenLivery,
     },
     { key: 'set-dir', label: '⚙️ 目录', title: '切换照片目录', manageOnly: true, run: onOpenSetDir },
@@ -110,141 +108,82 @@ export function AppHeader({
   ];
   const visibleActions = actions.filter((action) => !action.manageOnly || !readOnly);
 
-  const [compact, setCompact] = useState(
-    () => typeof window !== 'undefined' && window.matchMedia(MOBILE_QUERY).matches,
-  );
-  useEffect(() => {
-    const query = window.matchMedia(MOBILE_QUERY);
-    const onChange = (event: MediaQueryListEvent) => setCompact(event.matches);
-    query.addEventListener('change', onChange);
-    setCompact(query.matches);
-    return () => query.removeEventListener('change', onChange);
-  }, []);
-
-  const filters = (
-    <>
-      <span className="lbl">显示</span>
-      <Select
-        size="small"
-        className="toolbar-select"
-        title="显示"
-        value={baseView}
-        options={VIEW_OPTIONS}
-        onChange={(value: BaseView) => dispatch(setBaseView(value))}
-      />
-      <span className="lbl">时间尺度</span>
-      <Select
-        size="small"
-        className="toolbar-select"
-        title="时间尺度"
-        value={timeScale}
-        options={SCALE_OPTIONS}
-        onChange={(value: TimeScale) => dispatch(setTimeScale(value))}
-      />
-      <span className="lbl">排序</span>
-      <Select
-        size="small"
-        className="toolbar-select-wide"
-        title="排序"
-        value={currentSort}
-        options={SORT_OPTIONS}
-        onChange={(value: SortKey) => {
-          dispatch(setSort(value));
-          onSortChange(value);
-        }}
-      />
-    </>
-  );
-
-  if (compact) {
-    const menuItems: MenuProps['items'] = [
-      {
-        key: 'collapse',
-        label: collapseAll ? '展开全部' : '折叠全部',
-        disabled: collapseDisabled,
-        onClick: onToggleCollapse,
-      },
-      { type: 'divider' },
-      ...visibleActions.map((action) => ({
-        key: action.key,
-        label: action.label,
-        onClick: action.run,
-      })),
-      { type: 'divider' },
-      { key: 'version', label: version || '版本未知', disabled: true, title: versionTitle },
-    ];
-    return (
-      <header className="app-header app-header-compact">
-        <div className="brand">
-          <AppBrand />
-          <span className="stats">{stats}</span>
-        </div>
-        <div className="toolbar">
-          <Button size="small" onClick={onReload}>↺ 刷新</Button>
-          <Input
-            size="small"
-            allowClear
-            className="toolbar-search"
-            placeholder="搜索照片..."
-            value={searchValue}
-            onChange={(event) => onSearchChange(event.target.value)}
-          />
-          <Button size="small" onClick={() => dispatch(cycleThemeMode())} title={themeTitle} aria-label={`主题：${THEME_LABEL[themeMode]}`}>
-            {THEME_ICON[themeMode]}
-          </Button>
-          <Dropdown menu={{ items: menuItems }} trigger={['click']} placement="bottomRight">
-            <Button size="small" className="toolbar-more">⋯ 更多</Button>
-          </Dropdown>
-        </div>
-        <div className="toolbar toolbar-filters">{filters}</div>
-      </header>
-    );
-  }
+  const menuItems: MenuProps['items'] = [
+    {
+      key: 'collapse',
+      label: collapseAll ? '展开全部' : '折叠全部',
+      disabled: collapseDisabled,
+      onClick: onToggleCollapse,
+    },
+    { type: 'divider' },
+    ...visibleActions.filter((action) => action.key !== 'set-dir').map((action) => ({
+      key: action.key,
+      label: action.label,
+      title: action.title,
+      onClick: action.run,
+    })),
+    { type: 'divider' },
+    {
+      key: 'about',
+      label: '关于 AeroFrame',
+      onClick: () => modal.info({ title: 'AeroFrame 航影', content: versionTitle }),
+    },
+  ];
 
   return (
     <header className="app-header">
-      <div className="brand">
-        <AppBrand />
-        <div className="app-version" title={versionTitle}>
-          {version || '版本未知'}
-        </div>
-        <span className="stats" title={stats}>{stats}</span>
-      </div>
-      <div className="toolbar">
-        <Button size="small" onClick={onReload}>↺ 刷新</Button>
+      <div className="header-main">
+        <div className="brand"><AppBrand /></div>
         <Input
           size="small"
           allowClear
           className="toolbar-search"
           placeholder="搜索照片..."
+          aria-label="搜索照片"
           value={searchValue}
           onChange={(event) => onSearchChange(event.target.value)}
         />
-        <Button size="small" disabled={collapseDisabled} onClick={onToggleCollapse}>
-          {collapseAll ? '展开全部' : '折叠全部'}
-        </Button>
-
-        <div className="sep" />
-        {filters}
-
-        <div className="sep" />
-        {visibleActions.map((action) => (
-          <Fragment key={action.key}>
-            {action.key === 'compare' && <div className="sep" />}
-            <Button size="small" title={action.title} onClick={action.run}>
-              {action.label}
-            </Button>
-          </Fragment>
-        ))}
-        <Button
-          size="small"
-          onClick={() => dispatch(cycleThemeMode())}
-          title={themeTitle}
-          aria-label={`主题：${THEME_LABEL[themeMode]}`}
-        >
-          {THEME_ICON[themeMode]}
-        </Button>
-
+        <div className="header-actions">
+          <Button size="small" onClick={onReload}>↺ 刷新</Button>
+          {!readOnly && <Button size="small" title="切换照片目录" onClick={onOpenSetDir}>⚙ 目录</Button>}
+          <Button
+            size="small"
+            onClick={() => dispatch(cycleThemeMode())}
+            title={themeTitle}
+            aria-label={`主题：${THEME_LABEL[themeMode]}`}
+          >
+            {THEME_ICON[themeMode]}
+          </Button>
+          <Dropdown menu={{ items: menuItems }} trigger={['click']} placement="bottomRight">
+            <Button size="small" className="toolbar-more">⋯ 更多{(!readOnly && stagedCount > 0) || liveryCount > 0 ? ` (${(readOnly ? 0 : stagedCount) + liveryCount})` : ''}</Button>
+          </Dropdown>
+        </div>
+      </div>
+      <div className="header-secondary">
+        <div className="toolbar toolbar-filters">
+          <label className="toolbar-filter">
+            <span className="lbl">显示</span>
+            <Select size="small" className="toolbar-select" title="显示" aria-label="显示"
+              value={baseView} options={VIEW_OPTIONS}
+              onChange={(value: BaseView) => dispatch(setBaseView(value))} />
+          </label>
+          <label className="toolbar-filter">
+            <span className="lbl">时间分组</span>
+            <Select size="small" className="toolbar-select" title="时间分组" aria-label="时间分组"
+              value={timeScale} options={SCALE_OPTIONS}
+              onChange={(value: TimeScale) => dispatch(setTimeScale(value))} />
+          </label>
+          <label className="toolbar-filter">
+            <span className="lbl">排序</span>
+            <Select size="small" className="toolbar-select-wide" title="排序" aria-label="排序"
+              value={currentSort} options={SORT_OPTIONS}
+              onChange={(value: SortKey) => { dispatch(setSort(value)); onSortChange(value); }} />
+          </label>
+          <Button size="small" className="toolbar-collapse" disabled={collapseDisabled} onClick={onToggleCollapse}>
+            {collapseAll ? '展开全部' : '折叠全部'}
+          </Button>
+        </div>
+        <span className="stats" title={stats}>{stats}</span>
       </div>
     </header>
   );

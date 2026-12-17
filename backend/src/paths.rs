@@ -32,6 +32,8 @@ pub enum PathError {
 
 /// 扫描器与读写接口共用的保留目录规则。
 pub fn is_reserved_component(name: &str) -> bool {
+    let folded;
+    let name = if cfg!(windows) { folded = name.to_ascii_lowercase(); folded.as_str() } else { name };
     name == cache_paths::STATE_DIR_NAME
         || name.starts_with(".photo_viewer_")
         || name == TRASH_DIR_NAME
@@ -40,14 +42,16 @@ pub fn is_reserved_component(name: &str) -> bool {
 
 /// 用户可寻址的相对路径：全部是普通组件，且不触碰保留目录。
 pub fn is_user_rel_path(p: &str) -> bool {
-    if p.is_empty() {
+    if p.is_empty() || (cfg!(windows) && p.contains('\\')) {
         return false;
     }
     let mut has_component = false;
     for component in Path::new(p).components() {
         match component {
             Component::Normal(name) => {
-                if is_reserved_component(&name.to_string_lossy()) {
+                let name = name.to_string_lossy();
+                if cfg!(windows) && (name.contains(':') || name.ends_with(['.', ' '])) { return false; }
+                if is_reserved_component(&name) {
                     return false;
                 }
                 has_component = true;
@@ -187,6 +191,7 @@ pub async fn resolve_trash_file(trash_dir: &Path, src: &str) -> Result<PathBuf, 
 mod tests {
     use super::*;
     use std::fs::{create_dir_all, remove_dir_all, write};
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
     use uuid::Uuid;
 
@@ -204,6 +209,14 @@ mod tests {
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_reject_aliases_and_alternate_streams() {
+        for path in ["Album/.PHOTO_VIEWER/meta.json", "Album/.TrAsH/x", "Album/photo.jpg:stream", "Album./photo.jpg", "Album /photo.jpg"] {
+            assert!(!is_user_rel_path(path), "{path}");
         }
     }
 
@@ -256,6 +269,7 @@ mod tests {
         assert_eq!(path, tmp.0.join("Alpha/a.jpg"));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn resolve_refuses_symlinked_files_and_directories() {
         let tmp = TempDir::new();
@@ -291,6 +305,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn missing_parents_are_fine_for_destinations_but_symlinks_are_not() {
         let tmp = TempDir::new();
@@ -308,6 +323,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn trash_resolution_only_accepts_regular_files() {
         let tmp = TempDir::new();

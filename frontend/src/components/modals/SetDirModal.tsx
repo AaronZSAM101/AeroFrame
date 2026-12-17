@@ -10,15 +10,31 @@ interface SetDirModalProps {
 }
 
 export function SetDirModal({ open, onClose, onChanged }: SetDirModalProps) {
+  const [nativePicker, setNativePicker] = useState(false);
   const [path, setPath] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (open) setMessage('');
+    if (!open) return;
+    setMessage('');
+    let active = true;
+    StageApi.allowSetDir().then((config) => { if (active) setNativePicker(!!config.nativePicker); }).catch(() => { if (active) setNativePicker(false); });
+    return () => { active = false; };
   }, [open]);
 
+  const browse = async () => {
+    setBusy(true);
+    setMessage('');
+    try {
+      const result = await StageApi.pickFolder();
+      if (result.path) setPath(result.path);
+    } catch (error) { setMessage(`选择目录失败，可手动输入路径：${errorText(error)}`); }
+    finally { setBusy(false); }
+  };
+
   const commit = async () => {
+    if (busy) return;
     const value = path.trim();
     setMessage('');
     if (!value) {
@@ -41,20 +57,22 @@ export function SetDirModal({ open, onClose, onChanged }: SetDirModalProps) {
   return (
     <Modal
       open={open}
-      onCancel={onClose}
-      title="切换照片目录（仅限管理员）"
+      onCancel={busy ? undefined : onClose}
+      closable={!busy}
+      maskClosable={!busy}
+      keyboard={!busy}
+      title="选择照片目录"
       width={520}
       footer={[
-        <Button key="cancel" onClick={onClose}>取消</Button>,
+        <Button key="cancel" disabled={busy} onClick={onClose}>取消</Button>,
         <Button key="ok" type="primary" loading={busy} onClick={commit}>切换目录</Button>,
       ]}
       destroyOnHidden
     >
-      <p className="modal-hint" style={{ marginBottom: 12 }}>
-        注意：该操作仅在服务器启用了运行时目录切换时可用。
-      </p>
       <label className="modal-field-label">目录路径（绝对路径）</label>
+      {nativePicker && <Button disabled={busy} onClick={() => void browse()} style={{ marginBottom: 12 }}>浏览文件夹…</Button>}
       <Input
+        disabled={busy}
         value={path}
         placeholder="/path/to/photos"
         onChange={(event) => setPath(event.target.value)}

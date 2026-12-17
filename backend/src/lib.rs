@@ -16,3 +16,5 @@ pub use models::{AppState, ExifData, PhotoMeta};
 
 pub mod process;
 pub mod file_body;
+
+pub mod desktop;

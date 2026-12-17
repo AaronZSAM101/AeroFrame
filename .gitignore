@@ -105,3 +105,6 @@ frontend/dist/
 verify/out/
 verify/.scratch/
 verify/*.log
+
+# Packaged standalone executables
+/dist/

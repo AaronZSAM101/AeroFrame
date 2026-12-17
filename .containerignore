@@ -10,3 +10,6 @@ frontend/dist
 verify/node_modules
 verify/out
 verify/.scratch
+
+# Standalone release artifacts
+dist

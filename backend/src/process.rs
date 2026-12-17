@@ -88,7 +88,7 @@ fn run(command: &mut Command, timeout: Duration) -> io::Result<Output> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]

@@ -123,6 +123,11 @@ export function GalleryPage() {
   const sortRef = useRef<SortKey>(currentSort);
   const startedRef = useRef(false);
   const loadSeqRef = useRef(0);
+  const metadataTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => {
+    ++loadSeqRef.current;
+    clearTimeout(metadataTimer.current);
+  }, []);
   const hideTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -199,6 +204,7 @@ export function GalleryPage() {
     async (sortOverride?: SortKey): Promise<Photo[]> => {
       const sort = sortOverride ?? sortRef.current;
       const seq = ++loadSeqRef.current;
+      clearTimeout(metadataTimer.current);
       dispatch(setLoading({ visible: true, message: '读取照片…', progress: 30 }));
       let list: Photo[] = [];
       try {
@@ -211,6 +217,21 @@ export function GalleryPage() {
         if (seq !== loadSeqRef.current) return [];
         setLoadError(null);
         dispatch(setPhotos(list));
+        const refreshMetadata = async () => {
+          try {
+            const next = await PhotosApi.getPhotos(sort);
+            if (seq !== loadSeqRef.current) return;
+            dispatch(setPhotos(next.photos));
+            if (next.metadataPending > 0) {
+              metadataTimer.current = setTimeout(() => void refreshMetadata(), 2000);
+            }
+          } catch {
+            // 保留已显示的列表，下一次手动刷新会重新读取元数据。
+          }
+        };
+        if (result.metadataPending > 0) {
+          metadataTimer.current = setTimeout(() => void refreshMetadata(), 1000);
+        }
         dispatch(setLoading({ progress: 100 }));
         if (result.scanErrors > 0) {
           message.open({
@@ -245,6 +266,7 @@ export function GalleryPage() {
       try {
         const config = await PhotosApi.getConfig();
         dispatch(applyConfig(config));
+        if (config.standalone && config.needsLibrary) setSetDirOpen(true);
         dispatch(applyServerAirport(config.defaultAirport));
       } catch {
         // 配置读取失败时保持默认（可写）状态，与旧版一致
@@ -621,9 +643,9 @@ export function GalleryPage() {
     const viewLabel = baseView === 'folder' ? '按文件夹' : '全部';
     const scaleLabel = SCALE_LABEL[timeScale] ?? '无时间分组';
     const head = searchTerm
-      ? `${filtered.length} / ${photos.length} 张  ·  ${withExif} 张含EXIF  ·  ${viewLabel} · ${scaleLabel}`
-      : `${filtered.length} 张  ·  ${withExif} 张含EXIF  ·  ${viewLabel} · ${scaleLabel}`;
-    return selected.length ? `${head}  ·  已选 ${selected.length} 张` : head;
+      ? `${filtered.length} / ${photos.length} 张，${withExif} 张含 EXIF，${viewLabel}，${scaleLabel}`
+      : `${filtered.length} 张，${withExif} 张含 EXIF，${viewLabel}，${scaleLabel}`;
+    return selected.length ? `${head}，已选 ${selected.length} 张` : head;
   }, [filtered, photos.length, searchTerm, baseView, timeScale, selected.length]);
 
   const exifPhoto = exifSrc

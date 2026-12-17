@@ -103,8 +103,8 @@ podman rm -f pv-verify-manual   # parity 跑完不关浏览器，必须手动收
 ## 这些脚本之外还有两层更快的检查
 
 ```bash
-cd backend && cargo test      # 后端纯逻辑，60 条（含彩绘分类、机号规整、拍摄点档案）
-cd frontend && npm test       # 前端 utils：分组/路径/分批状态/格式化/搜索/窗口化/拍摄点/彩绘，98 条
+cd backend && cargo test      # 后端纯逻辑，70 条（含彩绘分类、机号规整、拍摄点档案）
+cd frontend && npm test       # 前端 utils：分组/路径/分批状态/格式化/搜索/窗口化/拍摄点/彩绘，100 条
 ```
 
 `suite.sh` 会把前端单元测试放在最前面跑（装了 vitest 才跑，没装就跳过）。

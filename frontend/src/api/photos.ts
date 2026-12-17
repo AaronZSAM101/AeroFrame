@@ -1,4 +1,4 @@
-import request from './instance';
+import request, { setDesktopToken } from './instance';
 import { encodePath } from '../utils/paths';
 import type { AppConfig, Photo, SortKey } from '../types';
 
@@ -6,6 +6,7 @@ export interface PhotoListResult {
   photos: Photo[];
   scanErrors: number;
   scanTruncated: boolean;
+  metadataPending: number;
 }
 
 export interface OcrRegResult {
@@ -16,8 +17,11 @@ export interface OcrRegResult {
 }
 
 export const PhotosApi = {
-  getConfig: async () =>
-    (await request.get<AppConfig>('/config', { _skipGlobalError: true })).data,
+  getConfig: async () => {
+    const config = (await request.get<AppConfig>('/config', { _skipGlobalError: true })).data;
+    setDesktopToken(config.desktopToken ?? null);
+    return config;
+  },
 
   getPhotos: async (sort: SortKey): Promise<PhotoListResult> => {
     const response = await request.get<Photo[]>('/photos', { params: { sort } });
@@ -26,6 +30,7 @@ export const PhotosApi = {
       photos: Array.isArray(response.data) ? response.data : [],
       scanErrors,
       scanTruncated: response.headers['x-scan-truncated'] === '1',
+      metadataPending: Number(response.headers['x-metadata-pending'] ?? 0) || 0,
     };
   },
 

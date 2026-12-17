@@ -363,9 +363,9 @@ export function CompareModal({ open, photos, selected, onClose }: CompareModalPr
                     </div>
                     <CompareReasons reasons={similarPair.reasons} />
                     <div className="compare-note">
-                      边缘 {metricValue(similarPair.dhash_dist)}/64 · 明暗{' '}
-                      {metricValue(similarPair.ahash_dist ?? similarPair.phash_dist)}/64 · 颜色{' '}
-                      {metricValue(similarPair.color_dist)} · 画幅 {metricValue(similarPair.aspect_dist)}
+                      边缘 {metricValue(similarPair.dhash_dist)}/64，明暗{' '}
+                      {metricValue(similarPair.ahash_dist ?? similarPair.phash_dist)}/64，颜色{' '}
+                      {metricValue(similarPair.color_dist)}，画幅 {metricValue(similarPair.aspect_dist)}
                     </div>
                   </div>
                 );

@@ -358,7 +358,7 @@ fn login_for_cookie(cfg: &FeedConfig) -> Option<String> {
     let body = format!("password={}", percent_encode(cfg.password.as_deref()?));
     let mut child = curl_base()
         .arg("-o")
-        .arg("/dev/null")
+        .arg(if cfg!(windows) { "NUL" } else { "/dev/null" })
         .arg("-D")
         .arg("-")
         .arg("-X")
@@ -504,7 +504,7 @@ pub async fn load_feed(
                 let alerts = alerts_from(&raw, &watchlist);
                 FeedOutcome {
                     state: "ok",
-                    message: format!("{airport} · {day}，共 {total} 班"),
+                    message: format!("{airport}，{day}，共 {total} 班"),
                     alerts,
                     total_flights: total,
                     feed_source: cfg.base.clone(),

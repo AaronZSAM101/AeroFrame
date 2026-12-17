@@ -41,6 +41,7 @@ export interface AppState extends BrowsePreferences {
   readOnly: boolean;
   // 容器里有没有装 tesseract：决定信息面板的「识别机号」按钮能否点
   ocrAvailable: boolean;
+  exiftoolAvailable: boolean;
   // 容器里有没有配排班数据源（AIRFRAME_URL / LIVERY_FEED_URL）：没配时彩绘提醒只能看关注表
   liveryConfigured: boolean;
   version: string | null;
@@ -151,6 +152,7 @@ const initialState: AppState = {
   themeMode: readThemeMode(),
   readOnly: false,
   ocrAvailable: false,
+  exiftoolAvailable: false,
   liveryConfigured: false,
   version: null,
   versionSource: null,
@@ -180,6 +182,7 @@ const appSlice = createSlice({
       const config = action.payload;
       state.readOnly = !!config.readOnly;
       state.ocrAvailable = !!config.ocrAvailable;
+      state.exiftoolAvailable = config.exiftoolAvailable !== false;
       state.liveryConfigured = !!config.liveryConfigured;
       state.version = config.version || null;
       state.versionSource = config.versionSource || null;

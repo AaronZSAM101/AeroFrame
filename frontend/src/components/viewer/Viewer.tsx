@@ -30,7 +30,7 @@ import {
   gpsMapData,
 } from '../../utils/gps';
 import { buildAreaPath, computeHistograms, peakOf } from '../../utils/histogram';
-import { photoUrl, subpath } from '../../utils/paths';
+import { viewerUrl, subpath } from '../../utils/paths';
 import { folderSpot, gpsFromSpotExif, spotKey } from '../../utils/spot';
 import { stagedSets } from '../../utils/staged';
 import { GpsMapSection, type GpsMapState } from './GpsMapSection';
@@ -80,6 +80,7 @@ export function Viewer({
   const dispatch = useAppDispatch();
   const { message } = AntdApp.useApp();
   const readOnly = useAppSelector((state) => state.app.readOnly);
+  const exiftoolAvailable = useAppSelector((state) => state.app.exiftoolAvailable);
   const ocrAvailable = useAppSelector((state) => state.app.ocrAvailable);
   const zoomModePref = useAppSelector((state) => state.app.zoomMode);
   const gpsSettings = useAppSelector((state) => state.app.gpsSettings);
@@ -271,7 +272,7 @@ export function Viewer({
     [index - 1, index + 1].forEach((nearby) => {
       const photo = photos[nearby];
       if (!photo) return;
-      const url = photoUrl(photo);
+      const url = viewerUrl(photo);
       if (prefetchedRef.current.has(url)) return;
       prefetchedRef.current.add(url);
       if (prefetchedRef.current.size > 80) {
@@ -813,7 +814,8 @@ export function Viewer({
                     <button
                       id="v-exif-edit-btn"
                       data-short="编"
-                      title="编辑 EXIF"
+                      title={exiftoolAvailable ? "编辑 EXIF" : "编辑原图需要安装 ExifTool 并重启应用"}
+                      disabled={!exiftoolAvailable}
                       onClick={() => onOpenExifEdit(currentSp)}
                     >
                       编辑
@@ -874,7 +876,7 @@ export function Viewer({
                     id="v-img"
                     ref={imgRef}
                     alt=""
-                    src={photoUrl(currentPhoto)}
+                    src={viewerUrl(currentPhoto)}
                     style={{ display: equalizeOn ? 'none' : undefined }}
                     onLoad={handleImageLoad}
                     onError={() => setSpinner(false)}

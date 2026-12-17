@@ -7,6 +7,10 @@ edition = "2021"
 name = "photo-viewer"
 path = "src/main.rs"
 
+[features]
+default = []
+standalone = ["dep:rfd"]
+
 [dependencies]
 actix-web       = { version = "4", features = ["rustls-0_23"] }
 rustls          = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -29,3 +33,6 @@ rayon           = "1.7"
 opt-level = 3
 lto       = true
 strip     = true
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+rfd = { version = "0.18", optional = true }

@@ -20,8 +20,10 @@ export const StageApi = {
 
   listTrash: async () => (await request.get<TrashItem[]>('/trash/list', noStore())).data,
 
+  pickFolder: async () => (await request.post<{ path: string | null }>('/admin/pick_folder', null, { timeout: 0 })).data,
+
   allowSetDir: async () =>
-    (await request.get<{ allowed: boolean }>('/admin/allow_set_dir', { _skipGlobalError: true })).data,
+    (await request.get<{ allowed: boolean; nativePicker?: boolean }>('/admin/allow_set_dir', { _skipGlobalError: true })).data,
 
   setPhotosDir: async (path: string) =>
     (
