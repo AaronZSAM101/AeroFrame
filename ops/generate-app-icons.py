@@ -1,5 +1,6 @@
-"""Regenerate macOS and Windows icons from the shared brand SVG on macOS."""
+"""Regenerate standalone and desktop app icons from the shared brand on macOS."""
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -35,4 +36,14 @@ with tempfile.TemporaryDirectory(prefix='aeroframe-icons-') as work:
         data += struct.pack('<BBBBHHII', size % 256, size % 256, 0, 0, 1, 32, len(png), offset)
         offset += len(png)
     (output / 'AeroFrame.ico').write_bytes(data + b''.join(payloads))
-print('Generated AeroFrame.icns and AeroFrame.ico from aeroframe-mark.svg')
+
+    desktop = root / 'desktop' / 'src-tauri' / 'icons'
+    if desktop.is_dir():
+        for size, name in ((32, '32x32.png'), (128, '128x128.png'), (256, '128x128@2x.png'), (512, 'icon.png')):
+            run('sips', '-z', str(size), str(size), str(master), '--out', str(desktop / name))
+        shutil.copy2(output / 'AeroFrame.icns', desktop / 'icon.icns')
+        shutil.copy2(output / 'AeroFrame.ico', desktop / 'icon.ico')
+        tray = desktop / 'tray-template.png'
+        run('sips', '-s', 'format', 'png', str(desktop / 'tray-template.svg'), '--out', str(work / 'tray.png'))
+        run('sips', '-z', '64', '64', str(work / 'tray.png'), '--out', str(tray))
+print('Generated standalone and desktop icons from aeroframe-mark.svg')

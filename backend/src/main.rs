@@ -47,9 +47,49 @@ async fn persist_meta_cache_atomic(
     Ok(())
 }
 
-/// 等待进程退出信号：Unix 下同时监听 CTRL+C 和 SIGTERM（Docker/K8s 兼容），
-/// 其他平台仅监听 CTRL+C。
+/// 桌面壳关闭 stdin 或写入 shutdown 时触发与系统退出信号相同的优雅关闭流程。
+///
+/// 读取放在普通线程里：收到系统信号退出时，阻塞在 stdin 上的读取不会拖住
+/// Tokio 运行时的关闭流程。
+fn wait_for_stdin_command() {
+    use std::io::BufRead;
+
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match input.read_line(&mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) if line.trim() == "shutdown" => return,
+            Ok(_) => {}
+        }
+    }
+}
+
+/// 等待进程退出触发：Unix 下同时监听 CTRL+C 和 SIGTERM（Docker/K8s 兼容），
+/// 其他平台仅监听 CTRL+C；桌面壳通过 `--shutdown-on-stdin` 追加 stdin 关闭与
+/// `shutdown` 指令。
 async fn wait_for_shutdown_signal() {
+    if std::env::args().any(|arg| arg == "--shutdown-on-stdin") {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            wait_for_stdin_command();
+            let _ = tx.send(());
+        });
+        tokio::select! {
+            _ = wait_for_os_shutdown_signal() => {}
+            _ = rx => {
+                tracing::info!("Received shutdown command on stdin");
+            }
+        }
+    } else {
+        wait_for_os_shutdown_signal().await;
+    }
+}
+
+/// 等待系统退出信号。
+async fn wait_for_os_shutdown_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
