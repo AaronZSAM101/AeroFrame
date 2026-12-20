@@ -30,10 +30,10 @@ with tempfile.TemporaryDirectory(prefix='aeroframe-package-') as work:
         shutil.copy2(source, resources / 'aeroframe-server')
         shutil.copy2('ops/icons/AeroFrame.icns', resources / 'AeroFrame.icns')
         arch = 'arm64' if args.target.startswith('aarch64') else 'x86_64'
-        subprocess.run(['lipo', '-verify_arch', arch, str(source)], check=True)
+        subprocess.run(['lipo', str(source), '-verify_arch', arch], check=True)
         subprocess.run(['xcrun', 'swiftc', '-O', '-target', f'{arch}-apple-macos11.0',
                         'ops/macos-launcher.swift', '-o', str(binaries / 'AeroFrame')], check=True)
-        subprocess.run(['lipo', '-verify_arch', arch, str(binaries / 'AeroFrame')], check=True)
+        subprocess.run(['lipo', str(binaries / 'AeroFrame'), '-verify_arch', arch], check=True)
         with (contents / 'Info.plist').open('wb') as file:
             plistlib.dump({
                 'CFBundleExecutable': 'AeroFrame', 'CFBundleIdentifier': 'io.github.aaronzsam101.aeroframe',
