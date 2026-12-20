@@ -1,4 +1,4 @@
-"""Package a macOS Tauri application bundle and its checksum."""
+"""Package a macOS Tauri application bundle as zip and DMG, with checksums."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -36,13 +36,33 @@ subprocess.run(['codesign', '--verify', '--deep', '--strict', '--verbose=2', str
 output = root / 'dist'
 output.mkdir(exist_ok=True)
 archive = output / f'AeroFrame-Desktop-{args.label}.zip'
+dmg = output / f'AeroFrame-Desktop-{args.label}.dmg'
 with tempfile.TemporaryDirectory(prefix='aeroframe-desktop-package-') as work:
-    staged = Path(work) / app.name
+    work_dir = Path(work)
+    staged = work_dir / app.name
     subprocess.run(['ditto', str(app), str(staged)], check=True)
     subprocess.run(
         ['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', str(staged), str(archive)],
         check=True,
     )
+    # A DMG with the app and an Applications shortcut supports drag-to-install.
+    (work_dir / 'Applications').symlink_to('/Applications')
+    subprocess.run(
+        [
+            'hdiutil', 'create',
+            '-volname', 'AeroFrame Desktop',
+            '-srcfolder', str(work_dir),
+            '-ov',
+            '-format', 'UDZO',
+            '-fs', 'HFS+',
+            '-imagekey', 'zlib-level=9',
+            str(dmg),
+        ],
+        check=True,
+    )
 checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
 archive.with_suffix('.sha256').write_text(f'{checksum}  {archive.name}\n', encoding='utf-8')
+checksum = hashlib.sha256(dmg.read_bytes()).hexdigest()
+dmg.with_name(f'{dmg.name}.sha256').write_text(f'{checksum}  {dmg.name}\n', encoding='utf-8')
 print(archive)
+print(dmg)

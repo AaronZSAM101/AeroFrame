@@ -77,16 +77,18 @@ jobs:
         run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
       - name: Build desktop app
         run: npm --prefix desktop run build -- --target ${{ matrix.target }}
-      - name: Package app bundle
+      - name: Package app bundle and DMG
         run: python ops/package-desktop.py --target ${{ matrix.target }} --label ${{ matrix.label }}
-      - name: Verify packaged app and sidecar shutdown
-        run: python verify/desktop-smoke.py --artifact dist/AeroFrame-Desktop-${{ matrix.label }}.zip --label ${{ matrix.label }}
+      - name: Verify packaged app, DMG and sidecar shutdown
+        run: python verify/desktop-smoke.py --artifact dist/AeroFrame-Desktop-${{ matrix.label }}.zip --dmg dist/AeroFrame-Desktop-${{ matrix.label }}.dmg --label ${{ matrix.label }}
       - uses: actions/upload-artifact@v4
         with:
           name: AeroFrame-Desktop-${{ matrix.label }}
           path: |
             dist/AeroFrame-Desktop-${{ matrix.label }}.zip
             dist/AeroFrame-Desktop-${{ matrix.label }}.sha256
+            dist/AeroFrame-Desktop-${{ matrix.label }}.dmg
+            dist/AeroFrame-Desktop-${{ matrix.label }}.dmg.sha256
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

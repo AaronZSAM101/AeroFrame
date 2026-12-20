@@ -1,4 +1,4 @@
-"""Verify a packaged desktop app and the sidecar's parent-driven shutdown."""
+"""Verify a packaged desktop app, optional DMG, and the sidecar's shutdown paths."""
 import argparse
 import json
 import os
@@ -15,6 +15,7 @@ import zipfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--artifact', required=True)
+parser.add_argument('--dmg')
 parser.add_argument('--label', required=True)
 args = parser.parse_args()
 
@@ -42,6 +43,32 @@ with tempfile.TemporaryDirectory(prefix='aeroframe-desktop-smoke-') as work:
         architectures = subprocess.check_output(['lipo', '-archs', str(binary)], text=True).split()
         assert architectures == [expected_arch], f'{binary.name}: expected {expected_arch}, got {architectures}'
     subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True)
+
+    if args.dmg:
+        dmg = Path(args.dmg)
+        assert dmg.is_file(), f'DMG missing: {dmg}'
+        with tempfile.TemporaryDirectory(prefix='aeroframe-dmg-smoke-') as dmg_work:
+            mount = Path(dmg_work) / 'mount'
+            mount.mkdir()
+            attached = False
+            try:
+                subprocess.run(
+                    ['hdiutil', 'attach', '-nobrowse', '-readonly', '-mountpoint', str(mount), str(dmg)],
+                    check=True, stdout=subprocess.DEVNULL,
+                )
+                attached = True
+                dmg_app = mount / app.name
+                assert dmg_app.is_dir(), 'DMG is missing the app bundle'
+                applications = mount / 'Applications'
+                assert applications.is_symlink(), 'DMG is missing the Applications shortcut'
+                assert os.readlink(applications) == '/Applications'
+                dmg_info = plistlib.loads((dmg_app / 'Contents/Info.plist').read_bytes())
+                assert dmg_info['CFBundleIdentifier'] == info['CFBundleIdentifier']
+                assert dmg_info['CFBundleShortVersionString'] == info['CFBundleShortVersionString']
+                subprocess.run(['codesign', '--verify', '--deep', '--strict', str(dmg_app)], check=True)
+            finally:
+                if attached:
+                    subprocess.run(['hdiutil', 'detach', str(mount)], check=True)
 
     photos = root / 'photos'
     photos.mkdir()
@@ -155,4 +182,5 @@ time.sleep(300)
             except ProcessLookupError:
                 pass
 
-    print('PASS: desktop bundle, sidecar layout, codesign, ATS exception, embedded frontend and all shutdown paths')
+    checked = 'desktop bundle, DMG, sidecar layout' if args.dmg else 'desktop bundle, sidecar layout'
+    print(f'PASS: {checked}, codesign, ATS exception, embedded frontend and all shutdown paths')
