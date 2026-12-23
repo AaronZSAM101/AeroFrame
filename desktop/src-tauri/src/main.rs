@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
 mod update;
 
 use std::{
@@ -16,7 +17,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{
-    image::Image,
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
     AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
@@ -168,15 +168,25 @@ fn request_quit(app: &AppHandle) {
 
 fn build_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let show = MenuItem::with_id(app, "show-window", "显示主窗口", true, None::<&str>)?;
+    #[cfg(target_os = "macos")]
     let check_update = MenuItem::with_id(app, "check-update", "检查更新", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 AeroFrame", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &check_update, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &show,
+            #[cfg(target_os = "macos")]
+            &check_update,
+            &quit,
+        ],
+    )?;
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
         .tooltip("AeroFrame 航影")
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show-window" => show_main_window(app),
+            #[cfg(target_os = "macos")]
             "check-update" => update::spawn_check(app.clone(), true),
             "quit" => request_quit(app),
             _ => {}
@@ -184,7 +194,7 @@ fn build_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     #[cfg(target_os = "macos")]
     {
-        let icon = Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
+        let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
         builder = builder.icon_templated(icon);
     }
     #[cfg(not(target_os = "macos"))]
@@ -208,6 +218,9 @@ fn open_main_window(app: &AppHandle, url: &str) -> Result<(), Box<dyn std::error
         .min_inner_size(960.0, 620.0)
         .center()
         .build()?;
+    app.state::<RuntimeState>()
+        .logger
+        .line("desktop: main window created");
     Ok(())
 }
 
@@ -349,7 +362,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let mut child = match Command::new(&sidecar)
+    let mut command = Command::new(&sidecar);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let mut child = match command
         .args(["--no-browser", "--shutdown-on-stdin"])
         .env("PORT", port.to_string())
         .stdin(Stdio::piped())
@@ -382,9 +401,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(move || supervise(app_for_supervisor, child, port, logger_for_supervisor));
 
     if let Err(error) = build_tray(app) {
+        #[cfg(target_os = "macos")]
         fatal(app.handle(), format!("无法创建托盘图标：{error}"));
+        #[cfg(not(target_os = "macos"))]
+        logger.line(&format!("desktop: tray unavailable: {error}"));
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
     update::spawn_check(app.handle().clone(), false);
 
     Ok(())
@@ -399,7 +422,10 @@ fn main() {
                 let state = window.app_handle().state::<RuntimeState>();
                 if !state.quitting.load(Ordering::SeqCst) && !state.failed.load(Ordering::SeqCst) {
                     api.prevent_close();
+                    #[cfg(target_os = "macos")]
                     let _ = window.hide();
+                    #[cfg(not(target_os = "macos"))]
+                    request_quit(window.app_handle());
                 }
             }
         })

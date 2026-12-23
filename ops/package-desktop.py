@@ -1,4 +1,5 @@
-"""Package a macOS Tauri application bundle as zip and DMG, with checksums."""
+"""Package native desktop builds with their sidecar and corresponding sources."""
+import shutil
 import argparse
 import hashlib
 from pathlib import Path
@@ -12,6 +13,25 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--target', required=True)
 parser.add_argument('--label', required=True)
 args = parser.parse_args()
+
+if 'apple-darwin' not in args.target:
+    release = root / 'desktop/src-tauri/target' / args.target / 'release'
+    output = root / 'dist'
+    output.mkdir(exist_ok=True)
+    windows = 'windows' in args.target
+    suffix = '.exe' if windows else ''
+    with tempfile.TemporaryDirectory() as work:
+        stage = Path(work) / 'AeroFrame'
+        stage.mkdir()
+        for name in ('aeroframe-desktop', 'aeroframe-server'):
+            shutil.copy2(release / (name + suffix), stage)
+        subprocess.run([sys.executable, str(root / 'ops/bundle-sources.py'), str(stage / 'Sources')], check=True)
+        archive = Path(shutil.make_archive(str(output / f'AeroFrame-Desktop-{args.label}'),
+                                           'zip' if windows else 'gztar', work, stage.name))
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    archive.with_name(archive.name + '.sha256').write_text(f'{digest}  {archive.name}\n')
+    print(archive)
+    sys.exit(0)
 
 app = root / 'desktop' / 'src-tauri' / 'target' / args.target / 'release' / 'bundle' / 'macos' / 'AeroFrame Desktop.app'
 contents = app / 'Contents'
