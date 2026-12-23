@@ -215,6 +215,17 @@ try {
     report(`full-size ${sample.file}: ${dimensions.join('×')}, cached result stable`);
   }
   if (samples.length) {
+    const large = samples.find((s) => s.id === 4662);
+    if (large) {
+      await page.setViewport({ width: 1280, height: 800, deviceScaleFactor: 2 });
+      await page.goto(`${cullBase}/cull/RAW/${encodeURIComponent(large.file)}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#v-zoom-sel');
+      await page.select('#v-zoom-sel', 'fit');
+      await page.waitForFunction(() => document.querySelector('#v-img')?.naturalWidth === 1620);
+      await page.waitForFunction(() => document.querySelector('#v-img')?.naturalWidth === 2400);
+      await page.setViewport({ width: 1500, height: 1000, deviceScaleFactor: 1 });
+      report('high-DPI viewing shows a fast preview before upgrading the image');
+    }
     const sample = samples.find((s) => s.id === 2415) || samples[0];
     const streamedName = `viewer-stream.${sample.file.split('.').pop()}`;
     await fs.copyFile(path.join(process.env.RAW_SAMPLES_DIR, sample.file), path.join(scratch, 'culling-photos/RAW', streamedName));

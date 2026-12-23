@@ -328,7 +328,7 @@ export function Viewer({
     }
   }, [displaySource]);
 
-  const aheadUrl = ahead ? viewerUrl(ahead, side) : '';
+  const aheadUrl = ahead ? viewerUrl(ahead, 1440) : '';
   useEffect(() => {
     if (!open || !aheadUrl || prefetchedRef.current.has(aheadUrl)) return;
     const timer = setTimeout(() => {
@@ -358,6 +358,7 @@ export function Viewer({
   };
 
   const handleImageLoad = () => {
+    if (imgRef.current) fullSize.previewLoaded(imgRef.current);
     setSpinner(false);
     applyZoom({ mode: zoomModeRef.current, preserveCenter: false });
     fitGridToImage();

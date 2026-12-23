@@ -20,6 +20,28 @@ export function useFullSizeSource(
   const [rawKey, setRawKey] = useState('');
   const key = photo && isRawPhoto(photo) ? fullSizeUrl(photo) : '';
   const forceRaw = !!key && rawKey === key;
+  const quick = photo ? viewerUrl(photo, 1440) : undefined;
+  const detail = key && photo && !enabled && side > 1440 ? viewerUrl(photo, side) : undefined;
+  const [shown, setShown] = useState<{ url: string; edge: number } | null>(null);
+  const [upgraded, setUpgraded] = useState<string>();
+  // Draw the fast preview immediately. Only resize a larger JPEG once navigation settles.
+  useEffect(() => {
+    if (!detail || detail === upgraded || !shown || shown.url !== quick || shown.edge >= side) return;
+    const image = new Image();
+    let active = true;
+    const timer = setTimeout(() => {
+      image.fetchPriority = 'low';
+      image.src = detail;
+      void image.decode().then(() => {
+        if (active && Math.max(image.naturalWidth, image.naturalHeight) > shown.edge) setUpgraded(detail);
+      }).catch(() => { /* Keep the visible preview on failure. */ });
+    }, 350);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      image.removeAttribute('src');
+    };
+  }, [quick, detail, shown, side, upgraded]);
   const aheadKey = ahead && isRawPhoto(ahead) ? fullSizeUrl(ahead) : '';
   const unavailable = useRef(new Set<string>());
   const navigation = useRef({ key: '', time: 0 });
@@ -127,7 +149,12 @@ export function useFullSizeSource(
   }, [key, aheadKey, enabled, attempt, forceRaw]);
 
   return {
-    src: enabled && loaded?.key === key ? loaded.url : photo ? viewerUrl(photo, side) : undefined,
+    src: enabled && loaded?.key === key ? loaded.url : detail && upgraded === detail ? detail : quick,
+    previewLoaded: (image: HTMLImageElement) => {
+      if (key && quick && image.getAttribute('src') === quick) {
+        setShown({ url: quick, edge: Math.max(image.naturalWidth, image.naturalHeight) });
+      }
+    },
     status: enabled && state?.key === key ? state.status : null,
     forceRaw,
     toggle: () => setRawKey(forceRaw ? '' : key),
