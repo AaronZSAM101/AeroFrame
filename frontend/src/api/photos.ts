@@ -34,6 +34,8 @@ export const PhotosApi = {
     };
   },
 
+  cancelFullSize: async (id: string) => request.post('/raw/cancel', { id }, { _skipGlobalError: true }),
+
   getFolders: async () => (await request.get<string[]>('/folders')).data,
 
   refreshCaches: async () => (await request.post<{ ok: boolean }>('/cache/refresh')).data,

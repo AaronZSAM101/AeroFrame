@@ -8,14 +8,21 @@ export function encodePath(p: string): string {
   return p.split('/').map(encodeURIComponent).join('/');
 }
 
-export function decodeViewerPath(pathname: string): string | null {
-  const prefix = '/view/';
+function decodePagePath(pathname: string, prefix: string): string | null {
   if (!pathname.startsWith(prefix)) return null;
   try {
     return decodeURIComponent(pathname.slice(prefix.length));
   } catch {
     return pathname.slice(prefix.length);
   }
+}
+
+export function decodeViewerPath(pathname: string): string | null {
+  return decodePagePath(pathname, '/view/');
+}
+
+export function decodeCullPath(pathname: string): string | null {
+  return decodePagePath(pathname, '/cull/');
 }
 
 export function photoVersion(p: Pick<Photo, 'mtime' | 'size'>): string {
@@ -49,7 +56,15 @@ export function joinSubpath(folder: string, name: string): string {
 
 const RAW_EXTENSIONS = new Set(['3fr', 'arw', 'cr2', 'cr3', 'dng', 'iiq', 'kdc', 'mrw', 'nef', 'nrw', 'orf', 'pef', 'raf', 'raw', 'rw2', 'sr2', 'srf', 'x3f']);
 
-export function viewerUrl(photo: Photo): string {
+export function fullSizeUrl(photo: Photo): string {
+  return `/full/${encodePath(subpath(photo))}?v=${photoVersion(photo)}`;
+}
+
+export function isRawPhoto(photo: Photo): boolean {
   const extension = photo.filename.split('.').pop()?.toLowerCase() ?? '';
-  return RAW_EXTENSIONS.has(extension) ? previewUrl(photo) : photoUrl(photo);
+  return RAW_EXTENSIONS.has(extension);
+}
+
+export function viewerUrl(photo: Photo): string {
+  return isRawPhoto(photo) ? previewUrl(photo) : photoUrl(photo);
 }

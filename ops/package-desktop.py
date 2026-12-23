@@ -5,6 +5,7 @@ from pathlib import Path
 import plistlib
 import subprocess
 import tempfile
+import sys
 
 root = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser()
@@ -27,6 +28,8 @@ for binary in (executable, sidecar):
     architectures = subprocess.check_output(['lipo', '-archs', str(binary)], text=True).split()
     if architectures != [arch]:
         raise SystemExit(f'{binary.name}: expected {arch}, got {architectures}')
+
+subprocess.run([sys.executable, str(root / 'ops/bundle-sources.py'), str(contents / 'Resources/Sources')], check=True)
 
 # Ad-hoc signing lets macOS validate the bundle after a download without
 # requiring an Apple Developer certificate or notarization.

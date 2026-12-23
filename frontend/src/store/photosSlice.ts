@@ -80,6 +80,18 @@ const photosSlice = createSlice({
       if (!photo) return;
       Object.assign(photo.exif, action.payload.patch);
     },
+    // 筛图按钮先乐观更新；API 写盘失败由调用方提示，下一次 /api/photos 仍是服务端真相
+    patchCull: (
+      state,
+      action: PayloadAction<{
+        subpath: string;
+        patch: Partial<Pick<Photo, 'rating' | 'keep'>>;
+      }>,
+    ) => {
+      const photo = state.photos.find((item) => subpath(item) === action.payload.subpath);
+      if (!photo) return;
+      Object.assign(photo, action.payload.patch);
+    },
   },
 });
 
@@ -95,6 +107,7 @@ export const {
   putSpot,
   dropSpot,
   patchPhotoExif,
+  patchCull,
 } = photosSlice.actions;
 
 export default photosSlice.reducer;

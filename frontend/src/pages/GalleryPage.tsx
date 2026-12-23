@@ -33,7 +33,7 @@ import type { GalleryCardEntry, OpKind, Photo, SortKey } from '../types';
 import { errorText } from '../utils/errors';
 import { hasAnyExif } from '../utils/format';
 import { buildSections, collectSectionKeys } from '../utils/grouping';
-import { decodeViewerPath, encodePath, subpath } from '../utils/paths';
+import { decodeCullPath, decodeViewerPath, encodePath, subpath } from '../utils/paths';
 import { filterPhotos } from '../utils/search';
 import { stagedSets } from '../utils/staged';
 
@@ -58,7 +58,7 @@ const CLOSED_MENU: CardMenuState = {
 };
 
 const MENU_WIDTH = 150;
-const MENU_HEIGHT = 160;
+const MENU_HEIGHT = 200;
 
 const SCALE_LABEL: Record<string, string> = {
   none: '无时间分组',
@@ -79,7 +79,7 @@ function writeSetParam(params: URLSearchParams, key: string, values: string[]) {
 
 export function GalleryPage() {
   const dispatch = useAppDispatch();
-  const { message } = AntdApp.useApp();
+  const { message, modal } = AntdApp.useApp();
 
   const photos = useAppSelector((state) => state.photos.photos);
   const stagedOps = useAppSelector((state) => state.photos.stagedOps);
@@ -92,6 +92,7 @@ export function GalleryPage() {
   const baseView = useAppSelector((state) => state.app.baseView);
   const timeScale = useAppSelector((state) => state.app.timeScale);
   const searchTerm = useAppSelector((state) => state.app.searchTerm);
+  const cullFilter = useAppSelector((state) => state.app.cullFilter);
   const collapseAll = useAppSelector((state) => state.app.collapseAll);
   const collapsedSections = useAppSelector((state) => state.app.collapsedSections);
   const expandedSections = useAppSelector((state) => state.app.expandedSections);
@@ -108,6 +109,7 @@ export function GalleryPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchValue, setSearchValue] = useState(searchTerm);
   const [viewerSp, setViewerSp] = useState<string | null>(null);
+  const [cullSp, setCullSp] = useState<string | null>(null);
   const [routeReady, setRouteReady] = useState(false);
   const [menu, setMenu] = useState<CardMenuState>(CLOSED_MENU);
   const [fileOp, setFileOp] = useState<{ kind: OpKind; src: string } | null>(null);
@@ -123,6 +125,8 @@ export function GalleryPage() {
   const sortRef = useRef<SortKey>(currentSort);
   const startedRef = useRef(false);
   const loadSeqRef = useRef(0);
+  const galleryScrollRef = useRef(0);
+  const previousPageKindRef = useRef<'gallery' | 'photo' | 'cull'>('gallery');
   const metadataTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => {
     ++loadSeqRef.current;
@@ -142,7 +146,10 @@ export function GalleryPage() {
   );
 
   const staged = useMemo(() => stagedSets(stagedOps), [stagedOps]);
-  const filtered = useMemo(() => filterPhotos(photos, searchTerm), [photos, searchTerm]);
+  const filtered = useMemo(
+    () => filterPhotos(photos, searchTerm, cullFilter),
+    [photos, searchTerm, cullFilter],
+  );
   const sections = useMemo(
     () => buildSections(filtered, baseView, timeScale, currentSort),
     [filtered, baseView, timeScale, currentSort],
@@ -173,6 +180,81 @@ export function GalleryPage() {
   const safeViewerIndex =
     viewerSp != null ? filtered.findIndex((photo) => subpath(photo) === viewerSp) : -1;
   const viewerPhoto = safeViewerIndex >= 0 ? filtered[safeViewerIndex] ?? null : null;
+
+  const cullPhoto = useMemo(
+    () => (cullSp ? photos.find((photo) => subpath(photo) === cullSp) ?? null : null),
+    [cullSp, photos],
+  );
+  const cullPhotos = useMemo(
+    () => (cullPhoto ? photos.filter((photo) => photo.folder === cullPhoto.folder) : []),
+    [photos, cullPhoto],
+  );
+  const safeCullIndex = cullSp
+    ? cullPhotos.findIndex((photo) => subpath(photo) === cullSp)
+    : -1;
+  const cullPagePhoto = safeCullIndex >= 0 ? cullPhotos[safeCullIndex] ?? null : null;
+  const pageKind: 'gallery' | 'photo' | 'cull' = cullPagePhoto
+    ? 'cull'
+    : viewerPhoto
+      ? 'photo'
+      : 'gallery';
+  const cullCleanupTargets = useMemo(
+    () =>
+      cullPhotos
+        .filter((photo) => photo.keep !== true && !staged.deletes.has(subpath(photo)))
+        .map((photo) => subpath(photo)),
+    [cullPhotos, staged],
+  );
+
+  const pushPage = (path: string) => {
+    const url = new URL(window.location.href);
+    url.pathname = path;
+    const state =
+      window.history.state && typeof window.history.state === 'object'
+        ? window.history.state
+        : {};
+    window.history.pushState(
+      { ...state, aeroFramePage: true },
+      '',
+      `${url.pathname}${url.search}${url.hash}`,
+    );
+  };
+
+  const closePage = () => {
+    const state = window.history.state as { aeroFramePage?: boolean } | null;
+    if (state?.aeroFramePage) {
+      window.history.back();
+      return;
+    }
+    setViewerSp(null);
+    setCullSp(null);
+  };
+
+  const openPhotoPage = (sp: string) => {
+    if (!sp) return;
+    pushPage(`/view/${encodePath(sp)}`);
+    setViewerSp(sp);
+    setCullSp(null);
+  };
+
+  const openCullPage = (sp: string) => {
+    if (!sp) return;
+    pushPage(`/cull/${encodePath(sp)}`);
+    setCullSp(sp);
+    setViewerSp(null);
+  };
+
+  const openCullFolder = (folder: string) => {
+    const first =
+      filtered.find((photo) => photo.folder === folder) ??
+      photos.find((photo) => photo.folder === folder);
+    if (first) openCullPage(subpath(first));
+  };
+
+  const openCullFromPhoto = () => {
+    if (!viewerPhoto) return;
+    openCullPage(subpath(viewerPhoto));
+  };
 
   // ── 数据加载 ────────────────────────────────────────────────────────────
   const hideLoadingLater = useCallback((delay: number) => {
@@ -274,17 +356,63 @@ export function GalleryPage() {
       const list = await loadPhotos();
       const wanted = decodeViewerPath(window.location.pathname);
       if (wanted) {
-        const visible = filterPhotos(list, searchTerm);
+        const visible = filterPhotos(list, searchTerm, cullFilter);
         if (visible.some((photo) => subpath(photo) === wanted)) setViewerSp(wanted);
+      }
+      const wantedCull = decodeCullPath(window.location.pathname);
+      if (wantedCull && list.some((photo) => subpath(photo) === wantedCull)) {
+        setCullSp(wantedCull);
       }
       setRouteReady(true);
     })();
-  }, [dispatch, loadPhotos, searchTerm]);
+  }, [dispatch, loadPhotos, searchTerm, cullFilter]);
 
   useEffect(() => {
-    if (!routeReady || viewerSp === null) return;
-    if (!filtered.some((photo) => subpath(photo) === viewerSp)) setViewerSp(null);
-  }, [routeReady, viewerSp, filtered]);
+    if (!routeReady) return;
+    if (viewerSp !== null && !filtered.some((photo) => subpath(photo) === viewerSp)) {
+      setViewerSp(null);
+    }
+    if (cullSp !== null && !photos.some((photo) => subpath(photo) === cullSp)) {
+      setCullSp(null);
+    }
+  }, [routeReady, viewerSp, cullSp, filtered, photos]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setViewerSp(decodeViewerPath(window.location.pathname));
+      setCullSp(decodeCullPath(window.location.pathname));
+      // 页面级的浏览器前进/后退会换上下文，别把上一张照片的弹窗留在新页面上
+      setFileOp(null);
+      setExifSrc(null);
+      setBulkMoveOpen(false);
+      setStagedOpen(false);
+      setTrashOpen(false);
+      setCompareOpen(false);
+      setLiveryOpen(false);
+      setShortcutsOpen(false);
+      setSetDirOpen(false);
+      setMenu(CLOSED_MENU);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (pageKind !== 'gallery') return;
+    const onScroll = () => {
+      galleryScrollRef.current = window.scrollY;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [pageKind]);
+
+  useEffect(() => {
+    const previous = previousPageKindRef.current;
+    if (previous !== 'gallery' && pageKind === 'gallery') {
+      requestAnimationFrame(() => window.scrollTo({ top: galleryScrollRef.current }));
+    }
+    previousPageKindRef.current = pageKind;
+  }, [pageKind]);
 
   const handleReload = useCallback(async () => {
     if (!readOnly) {
@@ -326,6 +454,7 @@ export function GalleryPage() {
     writeStateParam(params, 'view', baseView, 'flat');
     writeStateParam(params, 'scale', timeScale, 'none');
     writeStateParam(params, 'q', searchTerm.trim(), '');
+    writeStateParam(params, 'cull', cullFilter, 'all');
     params.delete('collapse');
     params.delete('open');
     params.delete('closed');
@@ -345,24 +474,31 @@ export function GalleryPage() {
       writeSetParam(params, 'closed', closed);
     }
 
-    const viewerSp = viewerPhoto ? subpath(viewerPhoto) : null;
-    const nextPath = viewerSp ? `/view/${encodePath(viewerSp)}` : '/';
+    const nextPath =
+      pageKind === 'photo' && viewerPhoto
+        ? `/view/${encodePath(subpath(viewerPhoto))}`
+        : pageKind === 'cull' && cullPagePhoto
+          ? `/cull/${encodePath(subpath(cullPagePhoto))}`
+          : '/';
     if (url.pathname !== nextPath) url.pathname = nextPath;
 
     const nextUrl = `${url.pathname}${params.toString() ? `?${params.toString()}` : ''}${url.hash}`;
     const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-    if (nextUrl !== currentUrl) window.history.replaceState(null, '', nextUrl);
+    if (nextUrl !== currentUrl) window.history.replaceState(window.history.state, '', nextUrl);
   }, [
     routeReady,
     currentSort,
     baseView,
     timeScale,
     searchTerm,
+    cullFilter,
     collapseAll,
     collapsedSections,
     expandedSections,
     sectionKeys,
     viewerPhoto,
+    cullPagePhoto,
+    pageKind,
   ]);
 
   // ── F1 快捷键面板 ───────────────────────────────────────────────────────
@@ -481,7 +617,21 @@ export function GalleryPage() {
       selectRange(anchorIndex < 0 ? index : anchorIndex, index);
       return;
     }
+    openPhotoPage(subpath(photo));
+  };
+
+  const navigatePhoto = (nextIndex: number) => {
+    const photo = filtered[nextIndex];
+    if (!photo) return;
     setViewerSp(subpath(photo));
+    setCullSp(null);
+  };
+
+  const navigateCull = (nextIndex: number) => {
+    const photo = cullPhotos[nextIndex];
+    if (!photo) return;
+    setCullSp(subpath(photo));
+    setViewerSp(null);
   };
 
   // ── 分批删除 ────────────────────────────────────────────────────────────
@@ -534,6 +684,47 @@ export function GalleryPage() {
     }
   };
 
+  const cleanupUnkept = async (targets: string[]) => {
+    if (readOnly || deletingRef.current || !targets.length) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    let stagedCount = 0;
+    let failed = 0;
+    try {
+      for (const sp of targets) {
+        try {
+          await StageApi.stage({ kind: 'delete', src: sp });
+          stagedCount += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      await refreshStaged();
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
+    }
+    if (stagedCount) {
+      setStagedOpen(true);
+    }
+    if (failed) {
+      message.error(`${failed} 张照片未能加入待删除列表`);
+    }
+  };
+
+  const handleCleanupUnkept = () => {
+    if (readOnly || !cullCleanupTargets.length) return;
+    const folderLabel = cullPhoto?.folder || '(根目录)';
+    modal.confirm({
+      title: '清理未保留照片',
+      content: `将把“${folderLabel}”中的 ${cullCleanupTargets.length} 张未保留照片加入待删除列表。下一步会打开分批列表，可先检查再应用。`,
+      okText: '加入待删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: () => cleanupUnkept(cullCleanupTargets),
+    });
+  };
+
   // ── 右键菜单 ────────────────────────────────────────────────────────────
   const handleContextMenu = (event: MouseEvent<HTMLDivElement>, entry: GalleryCardEntry) => {
     event.preventDefault();
@@ -545,6 +736,9 @@ export function GalleryPage() {
     }
 
     const items: ContextMenuItem[] = [];
+    if (!bulk) {
+      items.push({ kind: 'cull', label: '筛图此文件夹' });
+    }
     if (bulk && selected.length === 2) {
       items.push({ kind: 'compare', label: '相似对比' });
     }
@@ -594,6 +788,10 @@ export function GalleryPage() {
     }
 
     if (!src) return;
+    if (kind === 'cull') {
+      openCullPage(src);
+      return;
+    }
     if (kind === 'delete') {
       await stageDelete(src);
       return;
@@ -608,12 +806,14 @@ export function GalleryPage() {
     onCardClick: handleCardClick,
     onToggleCheck: handleToggleCheck,
     onContextMenu: handleContextMenu,
+    onOpenCullFolder: openCullFolder,
   });
   interactionsRef.current = {
     toggleSection,
     onCardClick: handleCardClick,
     onToggleCheck: handleToggleCheck,
     onContextMenu: handleContextMenu,
+    onOpenCullFolder: openCullFolder,
   };
   const stableToggleSection = useCallback(
     (key: string) => interactionsRef.current.toggleSection(key),
@@ -631,6 +831,10 @@ export function GalleryPage() {
   const stableContextMenu = useCallback(
     (event: MouseEvent<HTMLDivElement>, entry: GalleryCardEntry) =>
       interactionsRef.current.onContextMenu(event, entry),
+    [],
+  );
+  const stableOpenCullFolder = useCallback(
+    (folder: string) => interactionsRef.current.onOpenCullFolder(folder),
     [],
   );
 
@@ -663,7 +867,40 @@ export function GalleryPage() {
     fileOp !== null ||
     exifSrc !== null;
 
-  return (
+  const photoPageView = (
+    <Viewer
+      key="photo-page"
+      mode="photo"
+      open
+      photos={filtered}
+      index={safeViewerIndex}
+      keysDisabled={anyModalOpen}
+      onClose={closePage}
+      onNavigate={navigatePhoto}
+      onOpenFileOp={(kind, src) => setFileOp({ kind, src })}
+      onOpenExifEdit={setExifSrc}
+      onOpenCull={openCullFromPhoto}
+    />
+  );
+
+  const cullPageView = (
+    <Viewer
+      key="cull-page"
+      mode="cull"
+      open
+      photos={cullPhotos}
+      index={safeCullIndex}
+      keysDisabled={anyModalOpen}
+      onClose={closePage}
+      onNavigate={navigateCull}
+      onOpenFileOp={(kind, src) => setFileOp({ kind, src })}
+      onOpenExifEdit={setExifSrc}
+      cleanupCount={cullCleanupTargets.length}
+      onCleanupUnkept={handleCleanupUnkept}
+    />
+  );
+
+  const galleryShell = (
     <>
       <div className="app-shell">
         <AppHeader
@@ -699,6 +936,7 @@ export function GalleryPage() {
               onCardClick={stableCardClick}
               onToggleCheck={stableToggleCheck}
               onContextMenu={stableContextMenu}
+              onOpenCullFolder={stableOpenCullFolder}
             />
           ))}
         </div>
@@ -716,15 +954,12 @@ export function GalleryPage() {
       )}
 
       <Viewer
-        open={!!viewerPhoto}
+        open={false}
         photos={filtered}
-        index={viewerPhoto ? safeViewerIndex : null}
+        index={null}
         keysDisabled={anyModalOpen}
-        onClose={() => setViewerSp(null)}
-        onNavigate={(next) => {
-          const photo = filtered[next];
-          if (photo) setViewerSp(subpath(photo));
-        }}
+        onClose={() => undefined}
+        onNavigate={() => undefined}
         onOpenFileOp={(kind, src) => setFileOp({ kind, src })}
         onOpenExifEdit={setExifSrc}
       />
@@ -737,6 +972,16 @@ export function GalleryPage() {
         onSelect={(kind) => void handleMenuSelect(kind)}
         onClose={() => setMenu(CLOSED_MENU)}
       />
+    </>
+  );
+
+  return (
+    <>
+      {pageKind === 'photo'
+        ? photoPageView
+        : pageKind === 'cull'
+          ? cullPageView
+          : galleryShell}
 
       <FileOpModal
         open={!!fileOp}

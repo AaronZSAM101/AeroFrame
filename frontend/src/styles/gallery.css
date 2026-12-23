@@ -3,6 +3,8 @@
 .folder-toggle{font-family:var(--mono);font-size:11px;color:var(--muted);width:12px;text-align:center}
 .folder-icon{color:var(--accent)}
 .folder-name{font-family:var(--mono);font-size:13px;color:var(--accent)}
+.folder-cull{font-family:var(--sans);font-size:10px;line-height:1;color:var(--accent);background:var(--accent-soft);border:1px solid var(--accent-ring);border-radius:3px;padding:4px 7px;cursor:pointer}
+.folder-cull:hover{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
 .folder-count{font-family:var(--mono);font-size:10px;color:var(--muted);margin-left:auto}
 .folder-section.collapsed > :not(.folder-header){display:none}
 .folder-section .folder-section{margin-bottom:20px}
@@ -27,6 +29,8 @@
 .badge.num{bottom:6px;left:6px;color:var(--badge-num);opacity:.95}
 /* 机号压在 #序号 上方：这两个都在左下，缩略图再窄也只是叠出一列，不会横向撞到右下角的待处理标记 */
 .badge.reg{bottom:24px;left:6px;z-index:6;color:var(--accent);letter-spacing:.04em;max-width:calc(100% - 12px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.badge.cull{top:32px;left:6px;z-index:6;color:var(--accent2);letter-spacing:.04em;max-width:calc(100% - 12px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.badge.cull.keep{color:var(--accent);background:rgba(111,199,217,.16)}
 .card-info{padding:7px 9px;border-top:1px solid var(--border);background:linear-gradient(180deg,rgba(255,255,255,.015),transparent)}
 .card-name{font-family:var(--mono);font-size:10px;color:var(--accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:3px}
 .card-date{font-family:var(--mono);font-size:10px;color:var(--muted)}

@@ -61,6 +61,7 @@ podman run -d \
 更多功能和部署说明见 [AeroFrame Wiki](https://github.com/AaronZSAM101/AeroFrame/wiki)：
 
 - [功能说明](https://github.com/AaronZSAM101/AeroFrame/wiki/Features)
+- [筛图工作流](https://github.com/AaronZSAM101/AeroFrame/wiki/Culling)
 - [先选一种部署方式](https://github.com/AaronZSAM101/AeroFrame/wiki/Choosing-a-Deployment)
 - [群晖 NAS 部署](https://github.com/AaronZSAM101/AeroFrame/wiki/Synology-NAS)
 - [环境变量说明](https://github.com/AaronZSAM101/AeroFrame/wiki/Environment-Variables)

@@ -1,4 +1,4 @@
-import type { Photo } from '../types';
+import type { CullFilter, Photo } from '../types';
 import { subpath } from './paths';
 
 // 机号里的分隔符（B-3207 / B 3207）打字时基本不会带上，比对前先抹掉；
@@ -21,7 +21,37 @@ export function photoMatchesTerm(photo: Photo, term: string): boolean {
   return (photo.regs ?? []).some((reg) => compact(reg).includes(needle));
 }
 
-export function filterPhotos(photos: Photo[], term: string): Photo[] {
-  if (!term.trim()) return photos;
-  return photos.filter((photo) => photoMatchesTerm(photo, term));
+export function photoMatchesCullFilter(photo: Photo, filter: CullFilter): boolean {
+  const rating = photo.rating ?? 0;
+  switch (filter) {
+    case 'keep':
+      return photo.keep === true;
+    case 'unkeep':
+      return photo.keep !== true;
+    case 'unrated':
+      return rating === 0;
+    case 'stars1':
+      return rating >= 1;
+    case 'stars2':
+      return rating >= 2;
+    case 'stars3':
+      return rating >= 3;
+    case 'stars4':
+      return rating >= 4;
+    case 'stars5':
+      return rating >= 5;
+    default:
+      return true;
+  }
+}
+
+export function filterPhotos(
+  photos: Photo[],
+  term: string,
+  cullFilter: CullFilter = 'all',
+): Photo[] {
+  if (!term.trim() && cullFilter === 'all') return photos;
+  return photos.filter(
+    (photo) => photoMatchesTerm(photo, term) && photoMatchesCullFilter(photo, cullFilter),
+  );
 }

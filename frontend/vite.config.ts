@@ -11,6 +11,7 @@ export default defineConfig({
     proxy: {
       '/api': { target: backendTarget, changeOrigin: true },
       '/photos': { target: backendTarget, changeOrigin: true },
+      '/full': { target: backendTarget, changeOrigin: true },
       '/preview': { target: backendTarget, changeOrigin: true },
       '/thumb': { target: backendTarget, changeOrigin: true },
     },

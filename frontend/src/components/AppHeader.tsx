@@ -1,8 +1,14 @@
 import { App, Button, Dropdown, Input, Select } from 'antd';
 import type { MenuProps } from 'antd';
 import { useAppDispatch, useAppSelector } from '../store';
-import { cycleThemeMode, setBaseView, setSort, setTimeScale } from '../store/appSlice';
-import type { BaseView, SortKey, ThemeMode, TimeScale } from '../types';
+import {
+  cycleThemeMode,
+  setBaseView,
+  setCullFilter,
+  setSort,
+  setTimeScale,
+} from '../store/appSlice';
+import type { BaseView, CullFilter, SortKey, ThemeMode, TimeScale } from '../types';
 import { AppBrand } from './AppBrand';
 
 const SORT_OPTIONS = [
@@ -23,6 +29,18 @@ const SCALE_OPTIONS = [
   { value: 'year', label: '按年' },
   { value: 'month', label: '按月' },
   { value: 'day', label: '按日' },
+];
+
+const CULL_OPTIONS: { value: CullFilter; label: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: 'keep', label: '保留' },
+  { value: 'unkeep', label: '未保留' },
+  { value: 'unrated', label: '未评分' },
+  { value: 'stars1', label: '★1 星以上' },
+  { value: 'stars2', label: '★2 星以上' },
+  { value: 'stars3', label: '★3 星以上' },
+  { value: 'stars4', label: '★4 星以上' },
+  { value: 'stars5', label: '★5 星' },
 ];
 
 const THEME_ICON: Record<ThemeMode, string> = { auto: '◐', light: '☀', dark: '☾' };
@@ -73,6 +91,7 @@ export function AppHeader({
   const currentSort = useAppSelector((state) => state.app.currentSort);
   const baseView = useAppSelector((state) => state.app.baseView);
   const timeScale = useAppSelector((state) => state.app.timeScale);
+  const cullFilter = useAppSelector((state) => state.app.cullFilter);
   const stagedCount = useAppSelector((state) => state.photos.stagedOps.length);
 
   const versionTitle = version
@@ -178,6 +197,12 @@ export function AppHeader({
             <Select size="small" className="toolbar-select-wide" title="排序" aria-label="排序"
               value={currentSort} options={SORT_OPTIONS}
               onChange={(value: SortKey) => { dispatch(setSort(value)); onSortChange(value); }} />
+          </label>
+          <label className="toolbar-filter">
+            <span className="lbl">筛图</span>
+            <Select size="small" className="toolbar-select" title="筛图筛选" aria-label="筛图筛选"
+              value={cullFilter} options={CULL_OPTIONS}
+              onChange={(value: CullFilter) => dispatch(setCullFilter(value))} />
           </label>
           <Button size="small" className="toolbar-collapse" disabled={collapseDisabled} onClick={onToggleCollapse}>
             {collapseAll ? '展开全部' : '折叠全部'}

@@ -32,7 +32,11 @@ ARG PHOTO_VIEWER_VERSION=
 ARG PHOTO_VIEWER_VERSION_SOURCE=
 ENV PHOTO_VIEWER_VERSION=${PHOTO_VIEWER_VERSION}
 ENV PHOTO_VIEWER_VERSION_SOURCE=${PHOTO_VIEWER_VERSION_SOURCE}
-RUN touch src/main.rs && cargo build --release --locked
+COPY LICENSE THIRD_PARTY_NOTICES.md /app/legal/
+COPY licenses/ /app/legal/licenses/
+RUN touch src/main.rs && cargo build --release --locked && \
+    cp $(find /usr/local/cargo/registry/cache -name rawler-0.8.0.crate -print -quit) /app/legal/ && \
+    tar -czf /app/legal/AeroFrame-backend-source.tar.gz Cargo.toml Cargo.lock build.rs src
 
 # ── Stage 2b: 单元测试 ─────────────────────────────────────────────────────────
 # 单独一个 target，平时构建镜像不会碰它；跑测试用
@@ -57,6 +61,7 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /app/target/release/photo-viewer /usr/local/bin/photo-viewer
+COPY --from=builder /app/legal /usr/share/doc/aeroframe
 COPY --from=frontend /app/frontend/dist /app/frontend/dist
 
 # Photos are mounted here at runtime

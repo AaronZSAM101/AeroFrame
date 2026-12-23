@@ -37,6 +37,14 @@ export interface Photo {
   // 机号：后端从文件名读出，文件名读不出时才回落到机身文字识别的结果
   regs?: string[];
   reg_source?: 'name' | 'ocr' | 'none';
+  // 筛图标记：与 exif_overrides 一样存在库的 state sidecar 里，不写回原图
+  rating?: number;
+  keep?: boolean;
+}
+
+export interface CullTag {
+  rating: number;
+  keep: boolean;
 }
 
 // 拍摄点档案：老照片没写 GPS，坐标由人按文件夹补一次（后端 spots.json）
@@ -48,6 +56,16 @@ export interface Spot {
 }
 
 export type SortKey = 'date-asc' | 'date-desc' | 'name-asc' | 'name-desc' | 'size-desc';
+export type CullFilter =
+  | 'all'
+  | 'keep'
+  | 'unkeep'
+  | 'unrated'
+  | 'stars1'
+  | 'stars2'
+  | 'stars3'
+  | 'stars4'
+  | 'stars5';
 export type BaseView = 'flat' | 'folder';
 export type TimeScale = 'none' | 'year' | 'month' | 'day';
 export type ZoomMode = 'fit' | 'actual' | 'fill' | 'custom';
@@ -252,6 +270,8 @@ export interface GallerySection {
   key: string | null;
   label: string;
   icon: string;
+  /** 仅按文件夹分组时存在；根目录是空字符串 */
+  folder?: string;
   count: number;
   items: GalleryCardEntry[];
   children: GallerySection[];

@@ -3,7 +3,8 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tokio::sync::RwLock;
 
 use photo_viewer::{
-    cache_paths, exif_edit, file_ops, handlers, hash, livery, models::AppState, registration, spots,
+    cache_paths, culling, exif_edit, file_ops, handlers, hash, livery, models::AppState,
+    registration, spots,
 };
 
 fn env_flag(name: &str) -> bool {
@@ -191,6 +192,17 @@ fn photos_dir_from_env() -> PathBuf {
 
 #[actix_web::main]
 async fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--decode-raw-worker")) {
+        let result = std::env::args_os()
+            .nth(2)
+            .ok_or_else(|| "RAW path required".to_string())
+            .and_then(|path| photo_viewer::full_size::run_worker(std::path::Path::new(&path)));
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // ops/backup-state.sh 用它算出缓存目录，避免脚本自己复刻一遍命名规则
     if std::env::args().nth(1).as_deref() == Some("--print-state-dir") {
         println!(
@@ -275,6 +287,8 @@ async fn main() {
         read_only,
         thumb_cache: Arc::new(RwLock::new(HashMap::new())),
         preview_cache: Arc::new(RwLock::new(HashMap::new())),
+        full_size_cache: Arc::new(tokio::sync::Mutex::new(Default::default())),
+        raw_jobs: Arc::new(std::sync::Mutex::new(Default::default())),
         staged_ops: Arc::new(RwLock::new(Vec::new())),
         meta_cache: Arc::new(RwLock::new(HashMap::new())),
         meta_extract_inflight: Arc::new(RwLock::new(HashMap::new())),
@@ -282,6 +296,8 @@ async fn main() {
         similar_jobs: Arc::new(RwLock::new(HashMap::new())),
         phash_warmup_running: Arc::new(std::sync::Mutex::new(false)),
         exif_overrides: Arc::new(RwLock::new(HashMap::new())),
+        cull_tags: Arc::new(RwLock::new(HashMap::new())),
+        cull_tags_lock: Arc::new(tokio::sync::Mutex::new(())),
         reg_detect: Arc::new(RwLock::new(HashMap::new())),
         spots: Arc::new(RwLock::new(HashMap::new())),
         livery_watch: Arc::new(RwLock::new(HashMap::new())),
@@ -372,6 +388,24 @@ async fn main() {
             tracing::info!(
                 "Loaded exif overrides from {} ({} entries)",
                 exif_override_load_file.display(),
+                guard.len()
+            );
+        }
+    }
+
+    // 筛图标签（.photo_viewer/cull_tags.json）：星级和「保留」标记
+    let cull_tags_file = {
+        let pd = state.photos_dir.read().await.clone();
+        cache_paths::cull_tags(&pd)
+    };
+    {
+        let tags = culling::load_cull_tags(&cull_tags_file).await;
+        if !tags.is_empty() {
+            let mut guard = state.cull_tags.write().await;
+            *guard = tags;
+            tracing::info!(
+                "Loaded cull tags from {} ({} entries)",
+                cull_tags_file.display(),
                 guard.len()
             );
         }
@@ -567,8 +601,17 @@ async fn main() {
                 )
                 .service(web::resource("/api/folders").route(web::get().to(handlers::list_folders)))
                 .service(
+                    web::resource("/api/raw/cancel")
+                        .route(web::post().to(photo_viewer::full_size::cancel_raw)),
+                )
+                .service(web::resource("/api/cull").route(web::post().to(culling::update_cull)))
+                .service(
                     web::resource("/photos/{subpath:.*}")
                         .route(web::get().to(handlers::serve_photo)),
+                )
+                .service(
+                    web::resource("/full/{subpath:.*}")
+                        .route(web::get().to(photo_viewer::full_size::serve_full_size)),
                 )
                 .service(
                     web::resource("/preview/{subpath:.*}")

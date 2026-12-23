@@ -70,6 +70,7 @@ describe('folder view', () => {
     expect(sections.map((s) => s.count)).toEqual([1, 1, 3]);
     expect(sections.every((s) => s.children.length === 0)).toBe(true);
     expect(sections.map((s) => s.key)).toEqual(['folder:(根目录)', 'folder:Personal Gallery', 'folder:Queued']);
+    expect(sections.map((s) => s.folder)).toEqual(['', 'Personal Gallery', 'Queued']);
   });
 
   it('nests time groups inside each folder when a scale is picked', () => {
@@ -77,6 +78,7 @@ describe('folder view', () => {
     const queued = sections.find((s) => s.label === 'Queued')!;
     expect(queued.items).toEqual([]);
     expect(queued.count).toBe(3);
+    expect(queued.folder).toBe('Queued');
     expect(queued.children.map((c) => `${c.label}(${c.count})`)).toEqual(['2024 年 2 月(1)', '2024 年 1 月(2)']);
     expect(queued.children[0].key).toBe('folder:Queued:time:month:2024 年 2 月');
   });

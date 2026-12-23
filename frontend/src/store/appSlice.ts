@@ -4,6 +4,7 @@ import type {
   AppConfig,
   BaseView,
   BrowsePreferences,
+  CullFilter,
   GpsMapSettings,
   SortKey,
   ThemeMode,
@@ -21,6 +22,17 @@ const SORT_KEYS: SortKey[] = ['date-asc', 'date-desc', 'name-asc', 'name-desc', 
 const BASE_VIEWS: BaseView[] = ['flat', 'folder'];
 const TIME_SCALES: TimeScale[] = ['none', 'year', 'month', 'day'];
 const ZOOM_MODES: ZoomMode[] = ['fit', 'actual', 'fill'];
+const CULL_FILTERS: CullFilter[] = [
+  'all',
+  'keep',
+  'unkeep',
+  'unrated',
+  'stars1',
+  'stars2',
+  'stars3',
+  'stars4',
+  'stars5',
+];
 
 const isSort = (value: string | null): value is SortKey => !!value && SORT_KEYS.includes(value as SortKey);
 const isBaseView = (value: string | null): value is BaseView =>
@@ -29,6 +41,8 @@ const isTimeScale = (value: string | null): value is TimeScale =>
   !!value && TIME_SCALES.includes(value as TimeScale);
 const isZoomMode = (value: unknown): value is ZoomMode =>
   typeof value === 'string' && ZOOM_MODES.includes(value as ZoomMode);
+const isCullFilter = (value: string | null): value is CullFilter =>
+  !!value && CULL_FILTERS.includes(value as CullFilter);
 
 export interface LoadingPatch {
   visible?: boolean;
@@ -49,6 +63,7 @@ export interface AppState extends BrowsePreferences {
   user: string | null;
   email: string | null;
   searchTerm: string;
+  cullFilter: CullFilter;
   collapseAll: boolean;
   collapsedSections: string[];
   expandedSections: string[];
@@ -97,6 +112,7 @@ function readBrowsePreferences(): BrowsePreferences {
 
 function readInitialBrowse(): BrowsePreferences & {
   searchTerm: string;
+  cullFilter: CullFilter;
   collapseAll: boolean;
   collapsedSections: string[];
   expandedSections: string[];
@@ -112,6 +128,7 @@ function readInitialBrowse(): BrowsePreferences & {
     timeScale: isTimeScale(scale) ? scale : prefs.timeScale,
     zoomMode: prefs.zoomMode,
     searchTerm: params.get('q')?.trim() || '',
+    cullFilter: isCullFilter(params.get('cull')) ? (params.get('cull') as CullFilter) : 'all',
     collapseAll: params.get('collapse') === '1' || params.get('collapse') === 'true',
     collapsedSections: params.getAll('closed').filter(Boolean),
     expandedSections: params.getAll('open').filter(Boolean),
@@ -208,6 +225,9 @@ const appSlice = createSlice({
     setSearchTerm: (state, action: PayloadAction<string>) => {
       state.searchTerm = action.payload;
     },
+    setCullFilter: (state, action: PayloadAction<CullFilter>) => {
+      state.cullFilter = action.payload;
+    },
     setCollapseState: (
       state,
       action: PayloadAction<{
@@ -248,6 +268,7 @@ export const {
   setTimeScale,
   setZoomMode,
   setSearchTerm,
+  setCullFilter,
   setCollapseState,
   setLoading,
   setGpsSettings,

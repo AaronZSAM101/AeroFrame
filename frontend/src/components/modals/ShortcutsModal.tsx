@@ -26,7 +26,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
           <div className="shortcut-list">
             <div className="shortcut-row">
               <div className="shortcut-keys"><Kbd>点击</Kbd></div>
-              <div className="shortcut-desc">打开查看器</div>
+              <div className="shortcut-desc">打开单张查看页</div>
             </div>
             <div className="shortcut-row">
               <div className="shortcut-keys"><Kbd>点击</Kbd> <Kbd>复选框</Kbd></div>
@@ -53,11 +53,11 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
         </section>
 
         <section className="shortcut-group">
-          <h3 className="shortcut-group-title">查看器</h3>
+          <h3 className="shortcut-group-title">单张查看页</h3>
           <div className="shortcut-list">
             <div className="shortcut-row">
               <div className="shortcut-keys"><Kbd>Esc</Kbd></div>
-              <div className="shortcut-desc">关闭查看器</div>
+              <div className="shortcut-desc">返回图库</div>
             </div>
             <div className="shortcut-row">
               <div className="shortcut-keys"><Kbd>←</Kbd> <Kbd>→</Kbd></div>
@@ -92,8 +92,34 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
               <div className="shortcut-desc">加入待删除 / 取消</div>
             </div>
             <div className="shortcut-row">
+              <div className="shortcut-keys"><Kbd>Z</Kbd></div>
+              <div className="shortcut-desc">适应屏幕 / 100%</div>
+            </div>
+            <div className="shortcut-row">
               <div className="shortcut-keys"><Kbd>F1</Kbd></div>
               <div className="shortcut-desc">打开本面板</div>
+            </div>
+          </div>
+        </section>
+
+        <section className="shortcut-group">
+          <h3 className="shortcut-group-title">筛图页</h3>
+          <div className="shortcut-list">
+            <div className="shortcut-row">
+              <div className="shortcut-keys"><Kbd>1</Kbd>–<Kbd>5</Kbd></div>
+              <div className="shortcut-desc">设置星级，点击当前星级可取消</div>
+            </div>
+            <div className="shortcut-row">
+              <div className="shortcut-keys"><Kbd>0</Kbd></div>
+              <div className="shortcut-desc">清除星级</div>
+            </div>
+            <div className="shortcut-row">
+              <div className="shortcut-keys"><Kbd>Q</Kbd> <Kbd>空格</Kbd></div>
+              <div className="shortcut-desc">切换保留标记</div>
+            </div>
+            <div className="shortcut-row">
+              <div className="shortcut-keys"><Kbd>Del</Kbd></div>
+              <div className="shortcut-desc">当前照片加入待删除 / 取消</div>
             </div>
           </div>
         </section>

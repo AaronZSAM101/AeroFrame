@@ -270,6 +270,7 @@ pub async fn serve_spa(req: HttpRequest, frontend: web::Data<FrontendConfig>) ->
     let path = req.path();
     if path.starts_with("/api/")
         || path.starts_with("/photos/")
+        || path.starts_with("/full/")
         || path.starts_with("/preview/")
         || path.starts_with("/thumb/")
         || path.starts_with("/assets/")
@@ -350,6 +351,7 @@ pub async fn refresh_caches(state: web::Data<AppState>) -> HttpResponse {
     {
         state.thumb_cache.write().await.clear();
         state.preview_cache.write().await.clear();
+        state.full_size_cache.lock().await.clear();
         state.meta_extract_inflight.write().await.clear();
     }
 
@@ -526,6 +528,11 @@ pub async fn list_photos(q: web::Query<PhotosQuery>, state: web::Data<AppState>)
 
     let exif_overrides = {
         let guard = state.exif_overrides.read().await;
+        guard.clone()
+    };
+    // 筛图标签：没有条目的照片用 CullTag 的默认值（0 星、不保留）补齐
+    let cull_tags = {
+        let guard = state.cull_tags.read().await;
         guard.clone()
     };
     // 图片文字识别出来的机号：文件名读不出时才用得上
@@ -711,6 +718,7 @@ pub async fn list_photos(q: web::Query<PhotosQuery>, state: web::Data<AppState>)
             } else {
                 (name_regs, "name")
             };
+            let cull_tag = cull_tags.get(&e.subpath).copied().unwrap_or_default();
             PhotoMeta {
                 filename: e.filename,
                 folder: e.folder,
@@ -720,6 +728,8 @@ pub async fn list_photos(q: web::Query<PhotosQuery>, state: web::Data<AppState>)
                 date_sort_key: sort_key,
                 regs,
                 reg_source,
+                rating: cull_tag.rating,
+                keep: cull_tag.keep,
             }
         })
         .collect();
@@ -1159,17 +1169,15 @@ pub async fn set_photos_dir(
         );
     }
 
-    // 更新状态并清空相关缓存。先换目录、再递增代数、最后清缓存：
-    // 在途请求读到的是（旧目录，旧代数）或（新目录，新代数），不会把旧库结果写进新库。
-    {
-        let mut guard = state.photos_dir.write().await;
-        *guard = p.clone();
-    }
+    // Publish the new library after all its state has been loaded.
+    let mut library_guard = state.photos_dir.write().await;
+    *library_guard = p.clone();
     state.dir_generation.fetch_add(1, Ordering::SeqCst);
     state.meta_cache.write().await.clear();
     state.meta_extract_inflight.write().await.clear();
     state.thumb_cache.write().await.clear();
     state.preview_cache.write().await.clear();
+    state.full_size_cache.lock().await.clear();
     state.phash_cache.write().await.clear();
     state.similar_jobs.write().await.clear();
     *state.last_scan.write().await = ScanStatus::default();
@@ -1183,6 +1191,13 @@ pub async fn set_photos_dir(
     {
         let mut g = state.exif_overrides.write().await;
         *g = overrides;
+    }
+
+    // 筛图标签同样跟着库走：新库没有 cull_tags.json 时读到空表，旧库的标签随之丢弃
+    let cull_tags = crate::culling::load_cull_tags(&cache_paths::cull_tags(&p)).await;
+    {
+        let mut g = state.cull_tags.write().await;
+        *g = cull_tags;
     }
 
     // 机号识别结果跟着库走：新库没有 reg_detect.json 时 load_detect 返回空表，正好把旧库的清掉
@@ -1211,6 +1226,7 @@ pub async fn set_photos_dir(
             tracing::warn!("Failed to remember library: {error}");
         }
     }
+    drop(library_guard);
     HttpResponse::Ok().json(serde_json::json!({"ok": true, "path": path}))
 }
 

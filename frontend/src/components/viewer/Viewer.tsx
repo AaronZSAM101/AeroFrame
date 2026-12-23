@@ -6,6 +6,8 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { App as AntdApp, Modal } from 'antd';
+import { useFullSizeSource } from '../../hooks/useFullSizeSource';
+import { CullingApi } from '../../api/culling';
 import { PhotosApi } from '../../api/photos';
 import { SpotsApi } from '../../api/spots';
 import { StageApi } from '../../api/stage';
@@ -17,20 +19,21 @@ import {
 } from '../../store/appSlice';
 import {
   dropSpot,
+  patchCull,
   patchPhotoExif,
   putSpot,
   setLens,
   setRegs,
   setStagedOps,
 } from '../../store/photosSlice';
-import type { OpKind, Photo, Spot, ZoomMode } from '../../types';
+import type { CullTag, OpKind, Photo, Spot, ZoomMode } from '../../types';
 import { errorText } from '../../utils/errors';
 import {
   type GpsCoordMode,
   gpsMapData,
 } from '../../utils/gps';
 import { buildAreaPath, computeHistograms, peakOf } from '../../utils/histogram';
-import { viewerUrl, subpath } from '../../utils/paths';
+import { thumbUrl, viewerUrl, subpath } from '../../utils/paths';
 import { folderSpot, gpsFromSpotExif, spotKey } from '../../utils/spot';
 import { stagedSets } from '../../utils/staged';
 import { GpsMapSection, type GpsMapState } from './GpsMapSection';
@@ -46,10 +49,14 @@ interface ViewerProps {
   photos: Photo[];
   index: number | null;
   keysDisabled: boolean;
+  mode?: 'photo' | 'cull';
   onClose: () => void;
   onNavigate: (index: number) => void;
   onOpenFileOp: (kind: OpKind, src: string) => void;
   onOpenExifEdit: (src: string) => void;
+  onOpenCull?: () => void;
+  cleanupCount?: number;
+  onCleanupUnkept?: () => void;
 }
 
 function emptyMapState(sp: string): GpsMapState {
@@ -72,10 +79,14 @@ export function Viewer({
   photos,
   index,
   keysDisabled,
+  mode = 'photo',
   onClose,
   onNavigate,
   onOpenFileOp,
   onOpenExifEdit,
+  onOpenCull,
+  cleanupCount = 0,
+  onCleanupUnkept,
 }: ViewerProps) {
   const dispatch = useAppDispatch();
   const { message } = AntdApp.useApp();
@@ -108,6 +119,9 @@ export function Viewer({
   const togglesRef = useRef({ rgbOn: false, histOn: false });
   const currentSpRef = useRef(currentSp);
   const prefetchedRef = useRef<Set<string>>(new Set());
+  const filmstripRef = useRef<HTMLDivElement | null>(null);
+  const cullSeqRef = useRef<Map<string, number>>(new Map());
+  const cullConfirmedRef = useRef<Map<string, CullTag>>(new Map());
   const panRef = useRef<{
     startX: number;
     startY: number;
@@ -137,6 +151,18 @@ export function Viewer({
   const [spotOpen, setSpotOpen] = useState(false);
   const [spotBusy, setSpotBusy] = useState(false);
   const [spotError, setSpotError] = useState<string | null>(null);
+  const cullMode = mode === 'cull';
+  const fullSize = useFullSizeSource(
+    currentPhoto,
+    index != null ? photos[index - 1] : undefined,
+    index != null ? photos[index + 1] : undefined,
+    open && (zoomMode === 'actual' || zoomMode === 'custom'),
+  );
+
+  useEffect(() => {
+    equalizeRef.current = false;
+    setEqualizeOn(false);
+  }, [fullSize.src]);
 
   currentSpRef.current = currentSp;
 
@@ -196,6 +222,9 @@ export function Viewer({
         anchor = null,
         preserveCenter = true,
       } = options;
+      // Preserve the requested mode while the preview is still loading.
+      zoomModeRef.current = mode;
+      setZoomModeState(mode);
       const src = displaySource();
       const stage = stageRef.current;
       const content = contentRef.current;
@@ -316,6 +345,15 @@ export function Viewer({
     setEqualizeOn(false);
     setSpinner(true);
   }, [open, currentSp]);
+
+  useEffect(() => {
+    if (!open || !cullMode) return;
+    const frame = requestAnimationFrame(() => {
+      const active = filmstripRef.current?.querySelector<HTMLElement>('.v-film-item.active');
+      active?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, cullMode, currentSp, index, photos]);
 
   useEffect(() => {
     if (!open) return;
@@ -612,6 +650,54 @@ export function Viewer({
     }
   };
 
+  const handleCullChange = (patch: Partial<CullTag>) => {
+    if (!currentPhoto || !currentSp) return;
+    if (readOnly) {
+      message.warning('当前为只读模式，筛选标记不可写');
+      return;
+    }
+    const previous: CullTag = {
+      rating: currentPhoto.rating ?? 0,
+      keep: currentPhoto.keep === true,
+    };
+    const next = { ...previous, ...patch };
+    if (next.rating === previous.rating && next.keep === previous.keep) return;
+    const sp = currentSp;
+    dispatch(patchCull({ subpath: sp, patch: next }));
+    if (!cullConfirmedRef.current.has(sp)) {
+      cullConfirmedRef.current.set(sp, previous);
+    }
+    const seq = (cullSeqRef.current.get(sp) ?? 0) + 1;
+    cullSeqRef.current.set(sp, seq);
+    CullingApi.update(sp, next)
+      .then((tag) => {
+        cullConfirmedRef.current.set(sp, { rating: tag.rating, keep: tag.keep });
+      })
+      .catch((error) => {
+        // 同一张照片已经有更新的操作时，不回滚，后面的完整标签会覆盖服务端状态。
+        if (cullSeqRef.current.get(sp) !== seq) return;
+        const fallback = cullConfirmedRef.current.get(sp) ?? previous;
+        dispatch(patchCull({ subpath: sp, patch: fallback }));
+        message.error(errorText(error, '筛图标记保存失败'));
+      });
+  };
+
+  const handleSetRating = (value: number, toggle = false) => {
+    const previous = currentPhoto?.rating ?? 0;
+    const rating = toggle && previous === value ? 0 : value;
+    handleCullChange({ rating });
+  };
+
+  const handleToggleKeep = () => {
+    handleCullChange({ keep: !(currentPhoto?.keep === true) });
+  };
+
+  const handleCycleZoom = () => {
+    const next: ZoomMode = zoomModeRef.current === 'actual' ? 'fit' : 'actual';
+    applyZoom({ mode: next, preserveCenter: true });
+    dispatch(setZoomMode(next));
+  };
+
   const go = (delta: number) => {
     if (index == null) return;
     const next = Math.max(0, Math.min(photos.length - 1, index + delta));
@@ -666,9 +752,28 @@ export function Viewer({
       go(1);
       return;
     }
+    if (cullMode && (event.key === ' ' || event.code === 'Space')) {
+      event.preventDefault();
+      if (!event.repeat) handleToggleKeep();
+      return;
+    }
+    if (cullMode && /^[0-5]$/.test(event.key)) {
+      event.preventDefault();
+      if (!event.repeat) handleSetRating(Number(event.key));
+      return;
+    }
+    if (cullMode && event.key.toLowerCase() === 'q') {
+      event.preventDefault();
+      if (!event.repeat) handleToggleKeep();
+      return;
+    }
+    if (event.key === 'Delete') {
+      void handleToggleDelete();
+      return;
+    }
     switch (event.key.toLowerCase()) {
       case 'e':
-        handleToggleEqualize();
+        if (!cullMode) handleToggleEqualize();
         break;
       case 'g':
         toggleGrid();
@@ -687,6 +792,9 @@ export function Viewer({
         break;
       case 'd':
         void handleToggleDelete();
+        break;
+      case 'z':
+        handleCycleZoom();
         break;
       default:
         break;
@@ -722,16 +830,23 @@ export function Viewer({
     currentSp && mapState.subpath === currentSp ? mapState : emptyMapState(currentSp);
   const hasMapData = !!currentPhoto && !!gpsMapData(currentPhoto.exif);
   const counter = index != null ? `${index + 1} / ${photos.length}` : '—';
+  const currentRating = currentPhoto?.rating ?? 0;
 
   return (
     <>
-      <div id="viewer" className={open ? 'show' : undefined}>
+      <div id="viewer" className={[open ? 'show' : '', cullMode ? 'cull' : ''].filter(Boolean).join(' ') || undefined}>
         {open && currentPhoto && (
           <>
             <div id="vtoolbar">
               <div id="v-toolbar-meta">
-                <button id="v-close" className="icon" title="关闭 (Esc)" onClick={onClose}>
-                  ✕
+                <button
+                  id="v-close"
+                  className="icon"
+                  title="返回图库 (Esc)"
+                  aria-label="返回图库"
+                  onClick={onClose}
+                >
+                  ←
                 </button>
                 <span id="v-name">
                   {currentPhoto.folder
@@ -744,15 +859,17 @@ export function Viewer({
                 <span id="v-counter">{counter}</span>
               </div>
               <div id="v-toolbar-tools">
-                <button
-                  id="v-equalize"
-                  data-short="E"
-                  title="检查污点 (E)"
-                  className={equalizeOn ? 'active' : undefined}
-                  onClick={handleToggleEqualize}
-                >
-                  检查污点
-                </button>
+                {!cullMode && (
+                  <button
+                    id="v-equalize"
+                    data-short="E"
+                    title="检查污点 (E)"
+                    className={equalizeOn ? 'active' : undefined}
+                    onClick={handleToggleEqualize}
+                  >
+                    检查污点
+                  </button>
+                )}
                 <button
                   id="v-gridbtn"
                   data-short="G"
@@ -789,6 +906,17 @@ export function Viewer({
                 >
                   直方图
                 </button>
+                {fullSize.status && (
+                  <button
+                    id="v-raw-status"
+                    className={fullSize.status === 'error' ? 'raw-error' : undefined}
+                    disabled={fullSize.status !== 'error'}
+                    onClick={fullSize.retry}
+                    title={fullSize.status === 'error' ? '当前显示内嵌预览。点击重试全尺寸 RAW 解码。' : undefined}
+                  >
+                    {fullSize.status === 'loading' ? '全尺寸解码…' : fullSize.status === 'ready' ? '全尺寸 RAW' : '预览 · 重试全尺寸'}
+                  </button>
+                )}
                 <select
                   id="v-zoom-sel"
                   title="查看比例"
@@ -809,46 +937,60 @@ export function Viewer({
                 >
                   EXIF
                 </button>
+                {!cullMode && onOpenCull && (
+                  <button
+                    id="v-cull-btn"
+                    data-short="筛"
+                    title="筛图当前文件夹"
+                    onClick={onOpenCull}
+                  >
+                    筛图
+                  </button>
+                )}
                 {!readOnly && (
                   <>
-                    <button
-                      id="v-exif-edit-btn"
-                      data-short="编"
-                      title={exiftoolAvailable ? "编辑 EXIF" : "编辑原图需要安装 ExifTool 并重启应用"}
-                      disabled={!exiftoolAvailable}
-                      onClick={() => onOpenExifEdit(currentSp)}
-                    >
-                      编辑
-                    </button>
-                    <span className="vsep" />
-                    <button
-                      id="v-rename-btn"
-                      data-short="重"
-                      title="重命名"
-                      onClick={() => onOpenFileOp('rename', currentSp)}
-                    >
-                      重命名
-                    </button>
-                    <button
-                      id="v-move-btn"
-                      data-short="移"
-                      title="移动"
-                      onClick={() => onOpenFileOp('move', currentSp)}
-                    >
-                      移动
-                    </button>
-                    <button
-                      id="v-copy-btn"
-                      data-short="复"
-                      title="复制"
-                      onClick={() => onOpenFileOp('copy', currentSp)}
-                    >
-                      复制
-                    </button>
+                    {!cullMode && (
+                      <>
+                        <button
+                          id="v-exif-edit-btn"
+                          data-short="编"
+                          title={exiftoolAvailable ? "编辑 EXIF" : "编辑原图需要安装 ExifTool 并重启应用"}
+                          disabled={!exiftoolAvailable}
+                          onClick={() => onOpenExifEdit(currentSp)}
+                        >
+                          编辑
+                        </button>
+                        <span className="vsep" />
+                        <button
+                          id="v-rename-btn"
+                          data-short="重"
+                          title="重命名"
+                          onClick={() => onOpenFileOp('rename', currentSp)}
+                        >
+                          重命名
+                        </button>
+                        <button
+                          id="v-move-btn"
+                          data-short="移"
+                          title="移动"
+                          onClick={() => onOpenFileOp('move', currentSp)}
+                        >
+                          移动
+                        </button>
+                        <button
+                          id="v-copy-btn"
+                          data-short="复"
+                          title="复制"
+                          onClick={() => onOpenFileOp('copy', currentSp)}
+                        >
+                          复制
+                        </button>
+                      </>
+                    )}
                     <button
                       id="v-delete-btn"
                       data-short="删"
-                      title="删除 (D)"
+                      title="删除 (D / Delete)"
                       className={isStaged ? 'staged' : undefined}
                       onClick={() => void handleToggleDelete()}
                     >
@@ -876,7 +1018,7 @@ export function Viewer({
                     id="v-img"
                     ref={imgRef}
                     alt=""
-                    src={viewerUrl(currentPhoto)}
+                    src={fullSize.src}
                     style={{ display: equalizeOn ? 'none' : undefined }}
                     onLoad={handleImageLoad}
                     onError={() => setSpinner(false)}
@@ -967,6 +1109,88 @@ export function Viewer({
                 />
               </div>
             </div>
+
+            {cullMode && (
+              <div id="vcull">
+                <div id="vcull-bar">
+                  <span id="vcull-scope">
+                    {photos[0]?.folder || '(根目录)'} · {photos.length} 张
+                  </span>
+                  <div id="vcull-rating" role="group" aria-label="评分">
+                    {[1, 2, 3, 4, 5].map((n) => {
+                      const active = currentRating >= n;
+                      return (
+                        <button
+                          key={n}
+                          type="button"
+                          className={`v-star${active ? ' active' : ''}`}
+                          aria-label={currentRating === n ? `取消 ${n} 星评分` : `${n} 星`}
+                          aria-pressed={active}
+                          title={currentRating === n ? '取消评分' : `${n} 星`}
+                          disabled={readOnly}
+                          onClick={() => handleSetRating(n, true)}
+                        >
+                          ★
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    id="vcull-keep"
+                    type="button"
+                    className={currentPhoto.keep ? 'active' : undefined}
+                    aria-pressed={currentPhoto.keep === true}
+                    title={currentPhoto.keep ? '取消保留 (Q / 空格)' : '保留 (Q / 空格)'}
+                    disabled={readOnly}
+                    onClick={handleToggleKeep}
+                  >
+                    {currentPhoto.keep ? '已保留' : '保留'}
+                  </button>
+                  {onCleanupUnkept && (
+                    <button
+                      id="vcull-cleanup"
+                      type="button"
+                      className="danger"
+                      title="将当前文件夹中未保留的照片加入待删除列表"
+                      disabled={readOnly || cleanupCount === 0}
+                      onClick={onCleanupUnkept}
+                    >
+                      清理未保留（{cleanupCount}）
+                    </button>
+                  )}
+                </div>
+                <div id="vfilmstrip" ref={filmstripRef} role="group" aria-label="当前文件夹照片">
+                  {photos.map((photo, i) => {
+                    const rating = photo.rating ?? 0;
+                    return (
+                      <button
+                        key={subpath(photo)}
+                        type="button"
+                        className={[
+                          'v-film-item',
+                          i === index ? 'active' : '',
+                          photo.keep ? 'keep' : '',
+                        ].filter(Boolean).join(' ')}
+                        aria-current={i === index ? 'true' : undefined}
+                        aria-label={`${photo.filename}${photo.keep ? '，已保留' : ''}`}
+                        title={photo.filename}
+                        onClick={() => onNavigate(i)}
+                      >
+                        <img
+                          src={thumbUrl(photo)}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          draggable={false}
+                        />
+                        {rating > 0 && <span className="v-film-star">★{rating}</span>}
+                        {photo.keep && <span className="v-film-keep" aria-label="已保留" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </>
         )}
       </div>

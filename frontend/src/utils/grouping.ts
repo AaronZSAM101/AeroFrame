@@ -73,22 +73,24 @@ export function buildSections(
     }));
   }
 
-  const folderMap = new Map<string, GalleryCardEntry[]>();
+  const folderMap = new Map<string, { folder: string; items: GalleryCardEntry[] }>();
   entries.forEach((entry) => {
     const folder = entry.photo.folder || '(根目录)';
-    if (!folderMap.has(folder)) folderMap.set(folder, []);
-    folderMap.get(folder)!.push(entry);
+    if (!folderMap.has(folder)) folderMap.set(folder, { folder: entry.photo.folder, items: [] });
+    folderMap.get(folder)!.items.push(entry);
   });
 
   return [...folderMap.keys()]
     .sort((a, b) => a.localeCompare(b, 'zh-CN'))
     .map((folder) => {
-      const folderItems = folderMap.get(folder)!;
+      const group = folderMap.get(folder)!;
+      const folderItems = group.items;
       if (timeScale === 'none') {
         return {
           key: `folder:${folder}`,
           label: folder,
           icon: '▤',
+          folder: group.folder,
           count: folderItems.length,
           items: folderItems,
           children: [],
@@ -102,12 +104,13 @@ export function buildSections(
         items: info.items,
         children: [],
       }));
-      return {
-        key: `folder:${folder}`,
-        label: folder,
-        icon: '▤',
-        count: folderItems.length,
-        items: [],
+        return {
+          key: `folder:${folder}`,
+          label: folder,
+          icon: '▤',
+          folder: group.folder,
+          count: folderItems.length,
+          items: [],
         children,
       };
     });

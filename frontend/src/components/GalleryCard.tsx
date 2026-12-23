@@ -86,6 +86,9 @@ function GalleryCardInner({
   // 窗口化算的行高也跟着变。
   const regs = photo.regs ?? [];
   const regFromOcr = photo.reg_source === 'ocr';
+  const rating = photo.rating ?? 0;
+  const kept = photo.keep === true;
+  const cullBits = [rating > 0 ? `★${rating}` : '', kept ? '保留' : ''].filter(Boolean);
 
   return (
     <div
@@ -133,6 +136,14 @@ function GalleryCardInner({
             title={`机号（${regFromOcr ? '机身文字识别' : '文件名'}）：${regs.join('、')}`}
           >
             {regs.slice(0, 2).join(' ')}
+          </span>
+        )}
+        {cullBits.length > 0 && (
+          <span
+            className={`badge cull${kept ? ' keep' : ''}`}
+            title={`筛图：${rating > 0 ? `${rating} 星` : '未评分'}，${kept ? '保留' : '未保留'}`}
+          >
+            {cullBits.join(' ')}
           </span>
         )}
         <span className="badge num">#{number}</span>

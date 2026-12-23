@@ -24,6 +24,25 @@ LIB=/path/to/Aviation ./verify/suite.sh           # 换真实图库路径
 
 安全边界：绝不使用 3000；真实图库永远只读；写操作的证据留在 `verify/out/`（截图 + JSON，已 gitignore）。
 
+## 本地筛图与 RAW 回归
+
+先构建前端和 `standalone` 后端，在项目根目录运行：
+
+```bash
+./verify/suite.sh --local-culling
+```
+
+`AEROFRAME_BINARY` 可指定待测单文件程序，`CHROME_PATH` 指定本机 Chrome。脚本创建独立临时图库，验证页面历史、评分持久化、未保留清理、只读模式及 RAW 失败回退；结束后清理实例和临时文件。
+
+设置 `RAW_SAMPLES_DIR` 可附加真实 RAW 全尺寸测试。可显式下载 `raw-samples.json` 中约 260 MB 的 CC0 样本（来自 raw.pixls.us），每份文件均校验 SHA256：
+
+```bash
+python3 verify/fetch-raw-samples.py --output /tmp/aeroframe-raw-samples
+RAW_SAMPLES_DIR=/tmp/aeroframe-raw-samples ./verify/suite.sh --local-culling
+```
+
+目录包含样本文件与 `manifest.json` 数组，各项提供 `file`，可选 `id`、`make`、`model`、`mode`、`url`、`sha256`、`license`。原始样本复制到临时库后测试，默认不下载照片。正式套件的容器测试通过原有命令运行。
+
 ## 先装一次依赖
 
 `verify/node_modules` 只被 `puppeteer-core` 用到，装一次就够（仓库里不入库）。
@@ -52,6 +71,8 @@ podman rm -f pv-verify-manual   # parity 跑完不关浏览器，必须手动收
 实例 IP 用 `podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' pv-verify-ro` 查。
 
 ## 套件清单
+
+`culling.mjs` 通过 `suite.sh --local-culling` 在本机独立运行。
 
 核心六件（`suite.sh` 覆盖）：
 

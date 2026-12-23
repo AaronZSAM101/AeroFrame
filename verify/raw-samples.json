@@ -1,0 +1,156 @@
+[
+  {
+    "id": 771,
+    "make": "Canon",
+    "model": "EOS 5D Mark III",
+    "mode": "",
+    "url": "https://raw.pixls.us/getfile.php/771/nice/Canon - EOS 5D Mark III.CR2",
+    "sha256": "ec069b178b9383d80c72f8cdc1b79bd54ca451e7c20793b109d8ad73bef6bdf6",
+    "file": "771-Canon-EOS 5D Mark III.CR2",
+    "license": "CC0-1.0",
+    "dimensions": [
+      5760,
+      3840
+    ]
+  },
+  {
+    "id": 4659,
+    "make": "Canon",
+    "model": "EOS R6",
+    "mode": "3:2",
+    "url": "https://raw.pixls.us/getfile.php/4659/nice/Canon - EOS R6 - 3:2.CR3",
+    "sha256": "74abb0a113d075ad9887a058082f40dd2a938c4813a08474d82356f11a027778",
+    "file": "4659-Canon-EOS R6.CR3",
+    "license": "CC0-1.0",
+    "dimensions": [
+      3408,
+      2272
+    ]
+  },
+  {
+    "id": 4662,
+    "make": "Canon",
+    "model": "EOS R6",
+    "mode": "3:2",
+    "url": "https://raw.pixls.us/getfile.php/4662/nice/Canon - EOS R6 - 3:2.CR3",
+    "sha256": "81fab349ae9080fd0172583b7fd5ea36806e95ffa434909d2ccc6527dde34ee6",
+    "file": "4662-Canon-EOS R6.CR3",
+    "license": "CC0-1.0",
+    "dimensions": [
+      5472,
+      3648
+    ]
+  },
+  {
+    "id": 898,
+    "make": "Nikon",
+    "model": "D750",
+    "mode": "14bit 14bit compressed (Lossless) (3:2)",
+    "url": "https://raw.pixls.us/getfile.php/898/nice/Nikon - D750 - 14bit 14bit compressed (Lossless) (3:2).NEF",
+    "sha256": "f90deb2819863f5a6ca9913c255fdd83a94963f4284eb88df9d389da7a6c7665",
+    "file": "898-Nikon-D750.NEF",
+    "license": "CC0-1.0",
+    "dimensions": [
+      6016,
+      4016
+    ]
+  },
+  {
+    "id": 2415,
+    "make": "Sony",
+    "model": "ILCE-7M3",
+    "mode": "12bit 12bit compressed (3:2)",
+    "url": "https://raw.pixls.us/getfile.php/2415/nice/Sony - ILCE-7M3 - 12bit 12bit compressed (3:2).ARW",
+    "sha256": "3ae2ff75cfa7240d0b4458f662afd28665c5fd1e83d230ac73f5ad69d3df8592",
+    "file": "2415-Sony-ILCE-7M3.ARW",
+    "license": "CC0-1.0",
+    "dimensions": [
+      6000,
+      4000
+    ]
+  },
+  {
+    "id": 2418,
+    "make": "Sony",
+    "model": "ILCE-7M3",
+    "mode": "14bit 14bit uncompressed (3:2)",
+    "url": "https://raw.pixls.us/getfile.php/2418/nice/Sony - ILCE-7M3 - 14bit 14bit uncompressed (3:2).ARW",
+    "sha256": "ece80551abf64949dbe826985a80f1d9b265401ee4ea6b989e1829549616fdcd",
+    "file": "2418-Sony-ILCE-7M3.ARW",
+    "license": "CC0-1.0",
+    "dimensions": [
+      6000,
+      4000
+    ]
+  },
+  {
+    "id": 2783,
+    "make": "Fujifilm",
+    "model": "X-T3",
+    "mode": "14bit 14bit compressed (3:2)",
+    "url": "https://raw.pixls.us/getfile.php/2783/nice/Fujifilm - X-T3 - 14bit 14bit compressed (3:2).RAF",
+    "sha256": "95b33021160b239ceb1a09d46a1b29cb60cb7dd47581feb126b337c219091754",
+    "file": "2783-Fujifilm-X-T3.RAF",
+    "license": "CC0-1.0",
+    "dimensions": [
+      6240,
+      4160
+    ]
+  },
+  {
+    "id": 2348,
+    "make": "Panasonic",
+    "model": "DC-G9",
+    "mode": "4:3",
+    "url": "https://raw.pixls.us/getfile.php/2348/nice/Panasonic - DC-G9 - 4:3.RW2",
+    "sha256": "16282357ce0143ff7d36737f82074662db7aa0790ecd309196f406baf0f586a7",
+    "file": "2348-Panasonic-DC-G9.RW2",
+    "license": "CC0-1.0",
+    "dimensions": [
+      5184,
+      3888
+    ]
+  },
+  {
+    "id": 1084,
+    "make": "Olympus",
+    "model": "E-M5",
+    "mode": "16bit (4:3)",
+    "url": "https://raw.pixls.us/getfile.php/1084/nice/Olympus - E-M5 - 16bit (4:3).ORF",
+    "sha256": "b2221977cbc6eba0d3b363351072092e5647eaa0d02a5d8432b5d985b29f669f",
+    "file": "1084-Olympus-E-M5.ORF",
+    "license": "CC0-1.0",
+    "dimensions": [
+      4608,
+      3456
+    ]
+  },
+  {
+    "id": 1479,
+    "make": "Pentax",
+    "model": "K-5",
+    "mode": "14bit (3:2)",
+    "url": "https://raw.pixls.us/getfile.php/1479/nice/Pentax - K-5 - 14bit (3:2).DNG",
+    "sha256": "6f6419209340d07d597ccca66dc367d64cff3308ef2694c8f90c6259f3a5c431",
+    "file": "1479-Pentax-K-5.DNG",
+    "license": "CC0-1.0",
+    "dimensions": [
+      4928,
+      3264
+    ]
+  },
+  {
+    "id": 1480,
+    "make": "Pentax",
+    "model": "K-5",
+    "mode": "14bit (3:2)",
+    "url": "https://raw.pixls.us/getfile.php/1480/nice/Pentax - K-5 - 14bit (3:2).PEF",
+    "sha256": "1fefefbccd73ba05c71f49b724e1f52bb343e2ac4f52f3bc93d828f5ee02cf6c",
+    "file": "1480-Pentax-K-5.PEF",
+    "license": "CC0-1.0",
+    "dimensions": [
+      4928,
+      3264
+    ]
+  }
+]

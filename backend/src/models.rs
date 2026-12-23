@@ -85,6 +85,25 @@ pub struct Spot {
     pub note: String,
 }
 
+pub const MAX_CULL_RATING: u8 = 5;
+
+/// 筛图标签：每张照片的星级（0-5）和「保留」标记。
+/// 只在照片库的 state 目录里保存，原图和 EXIF 都不改。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CullTag {
+    #[serde(default)]
+    pub rating: u8,
+    #[serde(default)]
+    pub keep: bool,
+}
+
+impl CullTag {
+    /// 两个字段都是默认值就视为没有标签，不必写进 cull_tags.json。
+    pub fn is_empty(&self) -> bool {
+        self.rating == 0 && !self.keep
+    }
+}
+
 /// 彩绘关注清单：机号 → 我自己记的名字。数据源没标注这台时，靠它把班认出来。
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct WatchItem {
@@ -145,6 +164,10 @@ pub struct AppState {
     pub thumb_cache: Arc<RwLock<HashMap<String, (u64, u64, Vec<u8>)>>>,
     /// 相对路径 → (mtime, size, 预览字节, mime类型)
     pub preview_cache: Arc<RwLock<HashMap<String, (u64, u64, Vec<u8>, String)>>>,
+    /// Full-resolution RAW results, bounded by encoded byte count.
+    pub full_size_cache: Arc<tokio::sync::Mutex<crate::full_size::FullSizeCache>>,
+    /// Active RAW cancellation tokens.
+    pub raw_jobs: Arc<Mutex<crate::full_size::RawJobs>>,
     /// 待应用的文件操作
     pub staged_ops: Arc<RwLock<Vec<StagedOp>>>,
     /// 相对路径 → 缓存的EXIF元数据
@@ -159,6 +182,10 @@ pub struct AppState {
     pub phash_warmup_running: Arc<Mutex<bool>>,
     /// 相对路径 → 人工编辑后的 EXIF 覆盖值
     pub exif_overrides: Arc<RwLock<HashMap<String, ExifData>>>,
+    /// 相对路径 → 筛图标签（星级 / 保留标记）
+    pub cull_tags: Arc<RwLock<HashMap<String, CullTag>>>,
+    /// 串行化筛图标签的写盘：先拿锁再拍快照，避免并发更新时旧快照覆盖新快照
+    pub cull_tags_lock: Arc<tokio::sync::Mutex<()>>,
     /// 相对路径 → 图片文字识别出的机号（文件名读不出机号时用它补）
     pub reg_detect: Arc<RwLock<HashMap<String, DetectedReg>>>,
     /// 文件夹（'' 表示库根）→ 拍摄点档案
@@ -235,6 +262,10 @@ pub struct PhotoMeta {
     pub regs: Vec<String>,
     /// 机号来源，方便界面说明这是猜的还是写死的
     pub reg_source: &'static str,
+    /// 筛图星级，0 表示未评分
+    pub rating: u8,
+    /// 是否标记为保留
+    pub keep: bool,
 }
 
 /// 照片查询参数

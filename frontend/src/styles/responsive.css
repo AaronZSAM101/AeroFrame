@@ -385,3 +385,17 @@
   #vinfo .vinfo-sections{flex:1 1 0;min-height:0;min-width:0;overflow-y:auto;width:100%}
   #vstage.info-open{padding-bottom:0}
 }
+
+@media (max-width: 900px){
+  #vcull{gap:6px;padding:6px 8px 8px}
+  #vcull-scope{order:-1;width:100%;margin-right:0;font-size:9px}
+  .v-film-item{width:76px;height:52px}
+  .v-star{width:30px;height:34px;font-size:18px;padding:0}
+  #vcull-keep,#vcull-cleanup{min-height:30px;padding:4px 8px;font-size:10px}
+}
+
+@media (max-width: 900px) and (orientation: landscape){
+  #vcull{gap:4px;padding:4px 6px}
+  #vcull-scope{display:none}
+  .v-film-item{width:60px;height:40px}
+}

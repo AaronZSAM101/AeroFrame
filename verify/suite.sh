@@ -12,6 +12,10 @@
 # macOS 注意：Podman 虚拟机没共享 /tmp，临时卷必须放在仓库目录内。
 set -uo pipefail
 
+if [ "${1:-}" = "--local-culling" ]; then
+  exec node "$(cd "$(dirname "$0")" && pwd)/culling.mjs"
+fi
+
 IMAGE=${1:-localhost/aeroframe:latest}
 CHROME=${CHROME:-docker.io/zenika/alpine-chrome:with-node}
 LIB=${LIB:-"$HOME/Library/CloudStorage/SynologyDrive-Photos/Photos/Aviation"}

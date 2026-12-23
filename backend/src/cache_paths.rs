@@ -74,6 +74,11 @@ pub fn legacy_exif_overrides(photos_dir: &Path) -> PathBuf {
     photos_dir.join(".photo_viewer_exif_overrides.json")
 }
 
+/// 筛图标签（`.photo_viewer/cull_tags.json`）：相对路径 → 星级 / 保留
+pub fn cull_tags(photos_dir: &Path) -> PathBuf {
+    state_dir(photos_dir).join("cull_tags.json")
+}
+
 /// 图片文字识别出的机号（`.photo_viewer/reg_detect.json`）
 pub fn reg_detect(photos_dir: &Path) -> PathBuf {
     state_dir(photos_dir).join("reg_detect.json")

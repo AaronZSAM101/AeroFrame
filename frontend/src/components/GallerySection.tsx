@@ -13,6 +13,7 @@ interface GallerySectionProps {
   onCardClick: (event: MouseEvent<HTMLDivElement>, entry: GalleryCardEntry) => void;
   onToggleCheck: (index: number, shiftKey: boolean) => void;
   onContextMenu: (event: MouseEvent<HTMLDivElement>, entry: GalleryCardEntry) => void;
+  onOpenCullFolder: (folder: string) => void;
 }
 
 function GallerySectionInner({
@@ -25,6 +26,7 @@ function GallerySectionInner({
   onCardClick,
   onToggleCheck,
   onContextMenu,
+  onOpenCullFolder,
 }: GallerySectionProps) {
   const collapsed = section.key ? isCollapsed(section.key) : false;
 
@@ -56,6 +58,19 @@ function GallerySectionInner({
         <span className="folder-toggle">{collapsed ? '▸' : '▾'}</span>
         <span className="folder-icon">{section.icon}</span>
         <span className="folder-name">{section.label}</span>
+        {section.folder != null && (
+          <button
+            type="button"
+            className="folder-cull"
+            title={`筛图 ${section.label}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenCullFolder(section.folder!);
+            }}
+          >
+            筛图
+          </button>
+        )}
         <span className="folder-count">{section.count} 张</span>
       </div>
       {section.children.length > 0
@@ -71,6 +86,7 @@ function GallerySectionInner({
               onCardClick={onCardClick}
               onToggleCheck={onToggleCheck}
               onContextMenu={onContextMenu}
+              onOpenCullFolder={onOpenCullFolder}
             />
           ))
         : grid}
