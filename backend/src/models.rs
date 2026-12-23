@@ -164,8 +164,8 @@ pub struct AppState {
     pub read_only: bool,
     /// 相对路径 → (mtime, size, JPEG 缩略图字节)
     pub thumb_cache: Arc<RwLock<HashMap<String, (u64, u64, Vec<u8>)>>>,
-    /// 相对路径 → (mtime, size, 预览字节, mime类型)
-    pub preview_cache: Arc<RwLock<HashMap<String, (u64, u64, Vec<u8>, String)>>>,
+    /// 相对路径 → (mtime, size, 目标长边, 预览字节, mime类型)
+    pub preview_cache: Arc<RwLock<HashMap<String, (u64, u64, u32, Vec<u8>, String)>>>,
     /// Full-resolution RAW results, bounded by encoded byte count.
     pub full_size_cache: Arc<tokio::sync::Mutex<crate::full_size::FullSizeCache>>,
     /// Active RAW cancellation tokens.

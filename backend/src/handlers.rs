@@ -1045,8 +1045,25 @@ pub async fn serve_thumb(
         .body(thumb_data)
 }
 
-/// 提供预览图片（最大2400px，大于该尺寸则转码为JPEG）
-pub async fn serve_preview(subpath: web::Path<String>, state: web::Data<AppState>) -> HttpResponse {
+#[derive(serde::Deserialize)]
+pub struct PreviewQuery {
+    side: Option<u32>,
+}
+
+/// RAW 按物理像素选择内嵌图，预览最长边上限 2400。
+pub async fn serve_preview(
+    subpath: web::Path<String>,
+    state: web::Data<AppState>,
+    query: web::Query<PreviewQuery>,
+) -> HttpResponse {
+    let target = match query.side {
+        Some(side @ (1440 | 1920))
+            if crate::decode::is_raw(std::path::Path::new(subpath.as_str())) =>
+        {
+            side
+        }
+        _ => PREVIEW_MAX,
+    };
     let cache_key = subpath.as_str().to_string();
     let (photos_dir, generation) = {
         let pd = state.photos_dir.read().await;
@@ -1066,8 +1083,8 @@ pub async fn serve_preview(subpath: web::Path<String>, state: web::Data<AppState
 
     if cache_is_current() {
         let cache = state.preview_cache.read().await;
-        if let Some((cached_mtime, cached_size, data, mime)) = cache.get(&cache_key) {
-            if *cached_mtime == mtime && *cached_size == size {
+        if let Some((cached_mtime, cached_size, side, data, mime)) = cache.get(&cache_key) {
+            if *cached_mtime == mtime && *cached_size == size && *side == target {
                 return HttpResponse::Ok()
                     .content_type(mime.clone())
                     .insert_header((header::CACHE_CONTROL, "public, max-age=31536000, immutable"))
@@ -1098,7 +1115,7 @@ pub async fn serve_preview(subpath: web::Path<String>, state: web::Data<AppState
                 }
             }
         }
-        let buf = crate::decode::resized_jpeg(&path, PREVIEW_MAX as u16, 88).ok_or(())?;
+        let buf = crate::decode::resized_jpeg(&path, target as u16, 88).ok_or(())?;
         Ok((buf, "image/jpeg".to_string()))
     })
     .await
@@ -1110,7 +1127,10 @@ pub async fn serve_preview(subpath: web::Path<String>, state: web::Data<AppState
 
     if cache_is_current() {
         let mut cache = state.preview_cache.write().await;
-        cache.insert(cache_key, (mtime, size, result.0.clone(), result.1.clone()));
+        cache.insert(
+            cache_key,
+            (mtime, size, target, result.0.clone(), result.1.clone()),
+        );
         evict_cache(&mut cache, MAX_PREVIEW_CACHE);
     }
 

@@ -67,6 +67,7 @@ export function isRawPhoto(photo: Photo): boolean {
   return RAW_EXTENSIONS.has(extension);
 }
 
-export function viewerUrl(photo: Photo): string {
-  return isRawPhoto(photo) ? previewUrl(photo) : photoUrl(photo);
+export function viewerUrl(photo: Photo, side?: number): string {
+  if (!isRawPhoto(photo)) return photoUrl(photo);
+  return previewUrl(photo) + (side ? `&side=${side}` : '');
 }

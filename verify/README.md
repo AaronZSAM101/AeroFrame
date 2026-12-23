@@ -4,7 +4,13 @@
 它们不进镜像（`.containerignore` 已排除 `verify/node_modules`、`verify/out`、`verify/.scratch`），
 但脚本本身必须和代码一起演进 —— 断言过时了要改断言，新增功能要补断言。
 
-全部脚本都在 Podman 容器里跑无头 Chromium，不装任何本机依赖，也不会碰 3000 端口的生产实例。
+容器套件使用 Podman 和无头 Chromium。桌面端可在本机单独运行只读压力测试。
+
+## 桌面端全库压力测试
+
+使用 Node 22+，在 verify 下执行 npm ci 安装 puppeteer-core。设置 LIB 指向含 CR3 连拍的图库、AEROFRAME_BINARY 指向桌面版的 aeroframe-server、CHROME_PATH 指向 Chrome 可执行文件，然后从仓库根目录执行 `node verify/library-stress.mjs`。
+
+脚本启动随机端口的只读服务，状态写入临时目录。核对全库 CR3 覆盖、扫描错误与截断，逐张请求缩略图、普通预览和 CR3 全尺寸相机 JPEG，抽测高分屏预览和传感器开发。最后在最大连拍文件夹执行普通翻图和快速回看，比较测试前后的文件清单、大小与修改时间。RSS 采样仅统计服务主进程。
 
 ## 一键跑
 

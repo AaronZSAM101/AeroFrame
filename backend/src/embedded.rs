@@ -54,6 +54,10 @@ fn parse(data: &[u8]) -> Option<Jpeg<'_>> {
 }
 
 pub(crate) fn select(data: &[u8], exact: Option<(usize, usize)>) -> Option<Jpeg<'_>> {
+    select_for(data, exact, 1440)
+}
+
+fn select_for(data: &[u8], exact: Option<(usize, usize)>, target: usize) -> Option<Jpeg<'_>> {
     memchr::memmem::find_iter(data, &[0xff, 0xd8, 0xff])
         .take(512)
         .filter_map(|offset| parse(&data[offset..]))
@@ -63,25 +67,37 @@ pub(crate) fn select(data: &[u8], exact: Option<(usize, usize)>) -> Option<Jpeg<
         })
         .max_by_key(|j| {
             let side = j.width.max(j.height);
-            // Prefer a screen-sized preview over decoding a multi-megapixel original.
-            (side >= 1440, if side >= 1440 { 20000 - side } else { side })
+            // Smallest sufficient JPEG, otherwise the largest available.
+            (
+                side >= target,
+                if side >= target { 20000 - side } else { side },
+            )
         })
 }
 
-pub(crate) fn preview(path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn preview(path: &Path, target: usize) -> Option<Vec<u8>> {
     let mut prefix = Vec::new();
     let mut file = std::fs::File::open(path).ok()?;
-    (&mut file)
-        .take(1024 * 1024)
-        .read_to_end(&mut prefix)
-        .ok()?;
-    if let Some(jpeg) = select(&prefix, None) {
-        if jpeg.width.max(jpeg.height) >= 1440 {
-            return Some(jpeg.data.to_vec());
+    // Some containers store a tiny thumbnail first and a usable JPEG after the sensor data.
+    // Extend the search only when the previous window did not contain a suitable image.
+    for limit in [1, 8, 32] {
+        let bytes = limit * 1024 * 1024;
+        (&mut file)
+            .take((bytes - prefix.len()) as u64)
+            .read_to_end(&mut prefix)
+            .ok()?;
+        let last = prefix.len() < bytes || limit == 32;
+        if let Some(jpeg) = select_for(&prefix, None, target) {
+            let side = jpeg.width.max(jpeg.height);
+            if side >= target || last || (limit == 8 && side >= 1440) {
+                return Some(jpeg.data.to_vec());
+            }
+        }
+        if last {
+            break;
         }
     }
-    file.take(7 * 1024 * 1024).read_to_end(&mut prefix).ok()?;
-    Some(select(&prefix, None)?.data.to_vec())
+    None
 }
 
 #[cfg(test)]
@@ -114,6 +130,8 @@ mod tests {
         let full = jpeg(3200, 40);
         let bytes = [small.as_slice(), &full, &screen].concat();
         assert_eq!(select(&bytes, None).unwrap().data, screen);
+        assert_eq!(select_for(&bytes, None, 2400).unwrap().data, full);
+        assert_eq!(select_for(&bytes, None, 400).unwrap().data, small);
         assert_eq!(select(&bytes, Some((3200, 40))).unwrap().data, full);
         assert!(select(&bytes, Some((3200, 41))).is_none());
         assert!(select(&full[..full.len() - 1], None).is_none());

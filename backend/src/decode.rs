@@ -96,13 +96,15 @@ pub(crate) fn resized_jpeg(path: &Path, side: u16, quality: u8) -> Option<Vec<u8
     use image::ImageDecoder;
     let mut scaled = None;
     if is_raw(path) {
-        if let Some(bytes) = crate::embedded::preview(path) {
+        if let Some(bytes) = crate::embedded::preview(path, side as usize) {
             if let Ok(mut decoder) = image::codecs::jpeg::JpegDecoder::new(bytes.as_slice()) {
                 let (w, h) = decoder.dimensions();
                 if !crate::full_size::valid_dimensions(w as usize, h as usize) {
                     return None;
                 }
-                if w.max(h) <= u32::from(side) {
+                // A slightly larger camera JPEG avoids a second lossy encode.
+                let passthrough = if side == 400 { 400 } else { 2400 };
+                if w.max(h) <= passthrough {
                     return Some(bytes);
                 }
                 if decoder.scale(side, side).is_ok() {
@@ -124,7 +126,7 @@ pub(crate) fn resized_jpeg(path: &Path, side: u16, quality: u8) -> Option<Vec<u8
 }
 
 fn embedded_preview(path: &Path) -> Option<DynamicImage> {
-    if let Some(img) = crate::embedded::preview(path).and_then(|data| decode_jpeg(&data)) {
+    if let Some(img) = crate::embedded::preview(path, 1440).and_then(|data| decode_jpeg(&data)) {
         return Some(img);
     }
     for tag in [

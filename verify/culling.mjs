@@ -188,6 +188,15 @@ try {
       assert.equal(result.status, 200, sample.file);
       const size = jpegDimensions(Buffer.from(await result.arrayBuffer()));
       assert.ok(Math.max(...size) <= (route === 'thumb' ? 400 : 2400));
+      if (route === 'preview' && [1479, 1480].includes(sample.id)) {
+        assert.equal(Math.max(...size), 2400, 'prefer the larger embedded Pentax image');
+      }
+      if (route === 'preview' && sample.id === 4662) {
+        const small = await app.api(`/preview/RAW/${file}?side=1440`);
+        assert.equal(jpegDimensions(Buffer.from(await small.arrayBuffer()))[0], 1620);
+        const large = await app.api(`/preview/RAW/${file}?side=2400`);
+        assert.equal(jpegDimensions(Buffer.from(await large.arrayBuffer()))[0], 2400);
+      }
     }
     const camera = await app.api(`/full/RAW/${file}?camera=true`);
     if ([2415, 2418, 2783, 2348, 1084].includes(sample.id)) assert.equal(camera.status, 204, sample.file);
@@ -225,12 +234,46 @@ try {
         document.querySelector('#v-raw-status')?.textContent === text && document.querySelector('#v-img')?.naturalWidth === 6016,
         { timeout: 30000 }, label);
       await waitSource('相机 JPEG → RAW');
+      const focus = () => page.$eval('#vstage', (stage) => {
+        const content = stage.querySelector('#v-content');
+        return [(stage.scrollLeft + stage.clientWidth / 2) / content.offsetWidth,
+          (stage.scrollTop + stage.clientHeight / 2) / content.offsetHeight];
+      });
+      const frame = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      await frame();
+      await page.$eval('#vstage', (stage) => { stage.scrollLeft = 900; stage.scrollTop = 700; });
+      await frame();
+      const anchor = await focus();
+      const checkFocus = async () => {
+        await frame();
+        const pos = await focus();
+        assert.ok(pos.every((n, i) => Math.abs(n - anchor[i]) < 0.002), `expected ${anchor}, found ${pos}`);
+      };
       const cameraUrl = await page.$eval('#v-img', (img) => img.src);
       await page.click('#v-raw-status');
       await waitSource('RAW → JPEG');
+      await checkFocus();
       assert.notEqual(await page.$eval('#v-img', (img) => img.src), cameraUrl);
       await page.click('#v-raw-status');
       await waitSource('相机 JPEG → RAW');
+      await checkFocus();
+      const requests = [];
+      const track = (request) => {
+        const url = new URL(request.url());
+        if (url.pathname.startsWith('/culling/full/')) requests.push(url);
+      };
+      page.on('request', track);
+      await page.select('#v-zoom-sel', 'actual');
+      const next = await page.$eval('.v-film-item.active', (node) =>
+        Array.from(node.parentElement.querySelectorAll('.v-film-item')).find((item) => item !== node && item.getAttribute('aria-label').includes('4662-'))?.getAttribute('aria-label'));
+      assert.ok(next);
+      await page.$eval('.v-film-item[aria-label*="4662-"]', (node) => node.click());
+      await page.waitForFunction(() => document.querySelector('#v-img')?.naturalWidth === 5472);
+      await checkFocus();
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      page.off('request', track);
+      assert.ok(requests.every((url) => url.searchParams.get('camera') === 'true'), 'prefetch must never develop a neighboring RAW');
+      report('burst navigation preserves the relative focus and prefetches camera JPEGs only');
       report('camera JPEG and sensor RAW can be switched in both directions');
     }
     if (process.platform !== 'win32') {

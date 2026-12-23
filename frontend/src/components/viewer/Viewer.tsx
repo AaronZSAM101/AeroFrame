@@ -34,6 +34,7 @@ import {
   gpsMapData,
 } from '../../utils/gps';
 import { buildAreaPath, computeHistograms, peakOf } from '../../utils/histogram';
+import { previewSide, relativePoint } from '../../utils/viewer';
 import { thumbUrl, viewerUrl, subpath } from '../../utils/paths';
 import { folderSpot, gpsFromSpotExif, spotKey } from '../../utils/spot';
 import { stagedSets } from '../../utils/staged';
@@ -151,10 +152,35 @@ export function Viewer({
   const [spotBusy, setSpotBusy] = useState(false);
   const [spotError, setSpotError] = useState<string | null>(null);
   const cullMode = mode === 'cull';
+  const [side, setSide] = useState(() => previewSide(window.innerWidth, window.innerHeight, window.devicePixelRatio));
+  const center = useRef({ x: 0.5, y: 0.5 });
+  const correctedScroll = useRef({ x: 0, y: 0 });
+  const lastIndex = useRef(index);
+  const direction = useRef(1);
+  const step = index != null && lastIndex.current != null && index !== lastIndex.current
+    ? Math.sign(index - lastIndex.current) : direction.current;
+  useEffect(() => {
+    lastIndex.current = index;
+    direction.current = step;
+  }, [index, step]);
+  const ahead = index == null ? undefined : photos[index + step];
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!open || !stage) return;
+    const measure = () => setSide(previewSide(stage.clientWidth, stage.clientHeight, window.devicePixelRatio));
+    const observer = new ResizeObserver(measure);
+    measure();
+    observer.observe(stage);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [open]);
   const fullSize = useFullSizeSource(
     currentPhoto,
-    index != null ? photos[index - 1] : undefined,
-    index != null ? photos[index + 1] : undefined,
+    ahead,
+    side,
     open && (zoomMode === 'actual' || zoomMode === 'custom'),
   );
 
@@ -248,13 +274,13 @@ export function Viewer({
       }
 
       const anchorPoint = anchor || { x: stageW / 2, y: stageH / 2 };
-      const oldScale = zoomScaleRef.current || 1;
-      const contentX = preserveCenter
-        ? (stage.scrollLeft + anchorPoint.x) / oldScale
-        : width / 2;
-      const contentY = preserveCenter
-        ? (stage.scrollTop + anchorPoint.y) / oldScale
-        : height / 2;
+      // Normalized coordinates survive preview → JPEG → RAW and different burst resolutions.
+      const point = preserveCenter && anchor ? {
+        x: relativePoint(stage.scrollLeft, anchor.x, stageW, content.offsetWidth),
+        y: relativePoint(stage.scrollTop, anchor.y, stageH, content.offsetHeight),
+      } : center.current;
+      if (mode === 'fit' || mode === 'fill') center.current = { x: 0.5, y: 0.5 };
+      const focus = mode === 'fit' || mode === 'fill' ? center.current : point;
 
       zoomModeRef.current = mode;
       zoomScaleRef.current = nextScale;
@@ -263,9 +289,16 @@ export function Viewer({
       content.style.width = `${Math.max(1, Math.round(width * nextScale))}px`;
       content.style.height = `${Math.max(1, Math.round(height * nextScale))}px`;
 
+      stage.scrollLeft = focus.x * content.offsetWidth - anchorPoint.x;
+      stage.scrollTop = focus.y * content.offsetHeight - anchorPoint.y;
+      correctedScroll.current = { x: stage.scrollLeft, y: stage.scrollTop };
+      if (anchor) {
+        center.current = {
+          x: relativePoint(stage.scrollLeft, stageW / 2, stageW, content.offsetWidth),
+          y: relativePoint(stage.scrollTop, stageH / 2, stageH, content.offsetHeight),
+        };
+      }
       requestAnimationFrame(() => {
-        stage.scrollLeft = Math.max(0, contentX * nextScale - anchorPoint.x);
-        stage.scrollTop = Math.max(0, contentY * nextScale - anchorPoint.y);
         fitGridToImage();
         adjustVinfoHeight();
       });
@@ -295,22 +328,34 @@ export function Viewer({
     }
   }, [displaySource]);
 
-  const prefetchAdjacent = useCallback(() => {
-    if (index == null) return;
-    [index - 1, index + 1].forEach((nearby) => {
-      const photo = photos[nearby];
-      if (!photo) return;
-      const url = viewerUrl(photo);
-      if (prefetchedRef.current.has(url)) return;
-      prefetchedRef.current.add(url);
-      if (prefetchedRef.current.size > 80) {
-        const first = prefetchedRef.current.values().next().value;
-        if (first) prefetchedRef.current.delete(first);
-      }
+  const aheadUrl = ahead ? viewerUrl(ahead, side) : '';
+  useEffect(() => {
+    if (!open || !aheadUrl || prefetchedRef.current.has(aheadUrl)) return;
+    const timer = setTimeout(() => {
+      const seen = prefetchedRef.current;
+      seen.add(aheadUrl);
+      if (seen.size > 80) seen.delete(seen.values().next().value!);
       const image = new Image();
-      image.src = url;
-    });
-  }, [index, photos]);
+      image.fetchPriority = 'low';
+      image.onerror = () => { seen.delete(aheadUrl); };
+      image.src = aheadUrl;
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [open, aheadUrl]);
+
+  const rememberCenter = () => {
+    const stage = stageRef.current;
+    const content = contentRef.current;
+    if (!stage || !content) return;
+    if (stage.scrollLeft !== correctedScroll.current.x || stage.scrollTop !== correctedScroll.current.y) {
+      center.current = {
+        x: relativePoint(stage.scrollLeft, stage.clientWidth / 2, stage.clientWidth, content.offsetWidth),
+        y: relativePoint(stage.scrollTop, stage.clientHeight / 2, stage.clientHeight, content.offsetHeight),
+      };
+      correctedScroll.current = { x: stage.scrollLeft, y: stage.scrollTop };
+    }
+    fitGridToImage();
+  };
 
   const handleImageLoad = () => {
     setSpinner(false);
@@ -318,7 +363,6 @@ export function Viewer({
     fitGridToImage();
     adjustVinfoHeight();
     refreshHistograms();
-    prefetchAdjacent();
   };
 
   useEffect(() => {
@@ -330,6 +374,7 @@ export function Viewer({
     setRgbOn(false);
     setHistOn(false);
     setInfoOn(true);
+    center.current = { x: 0.5, y: 0.5 };
     zoomScaleRef.current = 1;
     setLargeMapOpen(false);
     setMapSettingsOpen(false);
@@ -991,7 +1036,7 @@ export function Viewer({
                 id="vstage"
                 ref={stageRef}
                 className={stageClasses || undefined}
-                onScroll={fitGridToImage}
+                onScroll={rememberCenter}
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={endPan}

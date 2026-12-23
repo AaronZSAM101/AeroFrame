@@ -9,8 +9,8 @@ interface CachedSource { url: string; size: number; camera: boolean }
 /** Prefer verified camera JPEGs and fall back to sensor development. */
 export function useFullSizeSource(
   photo: Photo | null,
-  previous: Photo | undefined,
-  next: Photo | undefined,
+  ahead: Photo | undefined,
+  side: number,
   enabled: boolean,
 ) {
   const cache = useRef(new Map<string, CachedSource>());
@@ -20,8 +20,9 @@ export function useFullSizeSource(
   const [rawKey, setRawKey] = useState('');
   const key = photo && isRawPhoto(photo) ? fullSizeUrl(photo) : '';
   const forceRaw = !!key && rawKey === key;
-  const previousKey = previous && isRawPhoto(previous) ? fullSizeUrl(previous) : '';
-  const nextKey = next && isRawPhoto(next) ? fullSizeUrl(next) : '';
+  const aheadKey = ahead && isRawPhoto(ahead) ? fullSizeUrl(ahead) : '';
+  const unavailable = useRef(new Set<string>());
+  const navigation = useRef({ key: '', time: 0 });
 
   useEffect(() => { setRawKey(''); }, [key]);
 
@@ -35,6 +36,9 @@ export function useFullSizeSource(
 
   useEffect(() => {
     if (!enabled || !key) return;
+    const now = performance.now();
+    const rapid = navigation.current.key !== '' && navigation.current.key !== key && now - navigation.current.time < 180;
+    if (navigation.current.key !== key) navigation.current = { key, time: now };
     const controller = new AbortController();
     const sources = cache.current;
     const pending = new Set<string>();
@@ -52,6 +56,11 @@ export function useFullSizeSource(
       let blob: Blob;
       try {
         const response = await fetch(`${url}&request_id=${id}`, { signal: controller.signal });
+        if (camera && response.status === 204) {
+          const misses = unavailable.current;
+          if (misses.size >= 100) misses.delete(misses.values().next().value!);
+          misses.add(base);
+        }
         if (!response.ok || response.status === 204) throw new Error(`RAW ${response.status}`);
         // 无 Content-Length 的流式响应直接 blob() 在 Chrome 中可能报 ERR_FAILED；先读完字节再构造 Blob。
         blob = new Blob([await response.arrayBuffer()], { type: 'image/jpeg' });
@@ -78,33 +87,33 @@ export function useFullSizeSource(
       }
       return result;
     };
-    const get = async (url: string) => {
-      if (url !== key || !forceRaw) {
-        try { return await load(url, true); } catch (error) {
+    const getCurrent = async () => {
+      if (!forceRaw && !unavailable.current.has(key)) {
+        try { return await load(key, true); } catch (error) {
           if (controller.signal.aborted) throw error;
         }
       }
-      return load(url, false);
+      return load(key, false);
     };
     setState({ key, status: 'loading' });
-    void get(key).then((source) => {
-      if (controller.signal.aborted) return;
-      setLoaded({ key, url: source.url });
-      setState({ key, status: source.camera ? 'camera' : 'ready' });
-      // Foreground decoding completes before prefetching either neighbor.
-      prefetchTimer = setTimeout(() => {
-        void (async () => {
-          for (const nearby of [nextKey, previousKey]) {
-            if (controller.signal.aborted) break;
-            if (nearby && nearby !== key) {
-              try { await get(nearby); } catch { /* Prefetch is optional. */ }
-            }
-          }
-        })();
-      }, 250);
-    }).catch(() => {
-      if (!controller.signal.aborted) setState({ key, status: 'error' });
-    });
+    const start = () => {
+      void getCurrent().then((source) => {
+        if (controller.signal.aborted) return;
+        setLoaded({ key, url: source.url });
+        setState({ key, status: source.camera ? 'camera' : 'ready' });
+        // Background requests may only probe a camera JPEG. Sensor development is foreground-only.
+        if (!aheadKey || aheadKey === key || unavailable.current.has(aheadKey)
+          || sources.has(aheadKey) || sources.has(aheadKey + '&camera=true')) return;
+        prefetchTimer = setTimeout(() => {
+          void load(aheadKey, true).catch(() => { /* Optional camera JPEG. */ });
+        }, rapid ? 750 : 400);
+      }).catch(() => {
+        if (!controller.signal.aborted) setState({ key, status: 'error' });
+      });
+    };
+    const hit = sources.has(key + '&camera=true') || sources.has(key);
+    if (rapid && !hit) prefetchTimer = setTimeout(start, 100);
+    else start();
     const cancel = () => {
       for (const id of pending) void PhotosApi.cancelFullSize(id).catch(() => {});
       controller.abort();
@@ -115,10 +124,10 @@ export function useFullSizeSource(
       window.removeEventListener('pagehide', cancel);
       cancel();
     };
-  }, [key, previousKey, nextKey, enabled, attempt, forceRaw]);
+  }, [key, aheadKey, enabled, attempt, forceRaw]);
 
   return {
-    src: enabled && loaded?.key === key ? loaded.url : photo ? viewerUrl(photo) : undefined,
+    src: enabled && loaded?.key === key ? loaded.url : photo ? viewerUrl(photo, side) : undefined,
     status: enabled && state?.key === key ? state.status : null,
     forceRaw,
     toggle: () => setRawKey(forceRaw ? '' : key),
