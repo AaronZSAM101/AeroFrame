@@ -1009,16 +1009,7 @@ pub async fn serve_thumb(
     };
     let thumb_data = match tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ()> {
         let _permit = permit;
-        let img = crate::decode::open_image(&path).ok_or(())?;
-        let thumb = img.thumbnail(400, 400);
-        let mut buf = Vec::new();
-        thumb
-            .write_to(
-                &mut std::io::Cursor::new(&mut buf),
-                image::ImageOutputFormat::Jpeg(82),
-            )
-            .map_err(|_| ())?;
-        Ok(buf)
+        crate::decode::resized_jpeg(&path, 400, 82).ok_or(())
     })
     .await
     {
@@ -1091,7 +1082,6 @@ pub async fn serve_preview(subpath: web::Path<String>, state: web::Data<AppState
     };
     let result = match tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, String), ()> {
         let _permit = permit;
-        // RAW 的原始字节浏览器画不出来，只能走解码出来的内嵌预览，跳过头部探测
         if !crate::decode::is_raw(&path) {
             // 廉价的头部探测：当图片已经足够小时避免完整解码
             if let Ok((w, h)) = image::image_dimensions(&path) {
@@ -1104,15 +1094,7 @@ pub async fn serve_preview(subpath: web::Path<String>, state: web::Data<AppState
                 }
             }
         }
-        let img = crate::decode::open_image(&path).ok_or(())?;
-        let preview = img.thumbnail(PREVIEW_MAX, PREVIEW_MAX);
-        let mut buf = Vec::new();
-        preview
-            .write_to(
-                &mut std::io::Cursor::new(&mut buf),
-                image::ImageOutputFormat::Jpeg(88),
-            )
-            .map_err(|_| ())?;
+        let buf = crate::decode::resized_jpeg(&path, PREVIEW_MAX as u16, 88).ok_or(())?;
         Ok((buf, "image/jpeg".to_string()))
     })
     .await

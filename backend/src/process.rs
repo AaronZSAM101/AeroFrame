@@ -17,6 +17,11 @@ impl BoundedCommand for Command {
 }
 
 fn run(command: &mut Command, timeout: Duration) -> io::Result<Output> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW for desktop helpers
+    }
     let path = std::env::temp_dir().join(format!("pv-process-{}", uuid::Uuid::new_v4()));
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {

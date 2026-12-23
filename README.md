@@ -1,6 +1,6 @@
 # AeroFrame
 
-AeroFrame 是一个轻量的照片浏览和管理工具，面向航空摄影师提供机号搜索、彩绘提醒、拍摄点档案等功能。可在 macOS 桌面应用、单文件应用，或 Docker / Podman 服务中运行。
+AeroFrame 是一个轻量的照片浏览和管理工具，面向航空摄影师提供机号搜索、彩绘提醒、拍摄点档案等功能。可在 macOS、Windows、Linux 桌面应用、单文件应用，或 Docker / Podman 服务中运行。
 
 完整的功能、部署、配置和开发文档在 [AeroFrame Wiki](https://github.com/AaronZSAM101/AeroFrame/wiki)。
 
@@ -20,6 +20,15 @@ macOS 本机推荐桌面版；需要单个可执行文件用单文件应用；�
 打开 DMG 后将 `AeroFrame Desktop.app` 拖入「应用程序」；使用 zip 时先解压。首次启动如果没有保存过照片目录，会打开目录设置。关闭窗口后应用留在菜单栏，托盘菜单可以检查更新或退出。
 
 桌面版使用 ad-hoc 签名；首次从网络下载后打开时，macOS 可能要求在「系统设置 → 隐私与安全性」中放行。完整说明、自动更新和源码构建见 [桌面应用](https://github.com/AaronZSAM101/AeroFrame/wiki/Desktop-App)。
+
+### Windows 和 Linux 原生桌面测试版
+
+从 [桌面构建任务](https://github.com/AaronZSAM101/AeroFrame/actions/workflows/desktop.yml) 下载对应分支的测试产物。完整解压后保留同目录的 `aeroframe-server` 和 `Sources`。
+
+- Windows x64 使用 `AeroFrame-Desktop-windows-x64.zip`，运行 `aeroframe-desktop.exe`，需要 WebView2 Runtime。
+- Linux x64 / ARM64 使用 `AeroFrame-Desktop-linux-x64.tar.gz` 或 `AeroFrame-Desktop-linux-arm64.tar.gz`，运行 `./aeroframe-desktop`。构建基于 Ubuntu 24.04，需要 WebKitGTK 4.1、GTK 3 和 Ayatana AppIndicator。
+
+这两个平台关闭主窗口即退出，更新时下载新的完整包。三端共用 RAW 预览和查看逻辑。100% 查看优先使用与有效画幅相符的相机 JPEG，点击工具栏的「相机 JPEG → RAW」切换到 rawler 开发结果。缺少合适的 JPEG 时自动解码 RAW。ExifTool 用于补充预览提取及元数据操作。
 
 ### 单文件应用
 

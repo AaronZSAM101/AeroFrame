@@ -1812,6 +1812,7 @@ dependencies = [
  "hex",
  "image 0.24.9",
  "kamadak-exif",
+ "memchr",
  "mime_guess",
  "rawler",
  "rayon",

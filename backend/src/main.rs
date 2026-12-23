@@ -570,7 +570,12 @@ async fn main() {
         let result = std::env::args_os()
             .nth(2)
             .ok_or_else(|| "RAW path required".to_string())
-            .and_then(|path| photo_viewer::full_size::run_worker(std::path::Path::new(&path)));
+            .and_then(|path| {
+                photo_viewer::full_size::run_worker(
+                    std::path::Path::new(&path),
+                    std::env::args_os().nth(3).as_deref() == Some(std::ffi::OsStr::new("--camera")),
+                )
+            });
         if let Err(error) = result {
             eprintln!("{error}");
             std::process::exit(1);

@@ -1,6 +1,7 @@
 pub mod cache_paths;
 pub mod culling;
 pub mod decode;
+mod embedded;
 pub mod exif;
 pub mod exif_edit;
 pub mod file_ops;
@@ -16,7 +17,7 @@ pub mod utils;
 
 pub use models::{AppState, CullTag, ExifData, PhotoMeta};
 
-pub mod process;
 pub mod file_body;
+pub mod process;
 
 pub mod desktop;

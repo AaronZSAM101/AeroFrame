@@ -1,9 +1,4 @@
-//! RAW 图片的解码入口。
-//!
-//! `image` 0.24 认不得 CR2/CR3/NEF/ARW/DNG 这些相机原始格式，但几乎所有相机
-//! 都会在 RAW 里内嵌一张自己处理过的 JPEG（相机背面回放和 macOS 预览用的就是它）。
-//! 所以这里统一用 exiftool 把内嵌预览取出来当解码结果：
-//! 列表、缩略图、预览、感知哈希拿到的是同一份像素，不会出现两套哈希互相对不上的情况。
+//! RAW previews share a native JPEG reader with full-size viewing. ExifTool handles other layouts.
 use crate::process::BoundedCommand;
 use std::path::Path;
 use std::process::Command;
@@ -15,10 +10,6 @@ pub const RAW_EXTS: &[&str] = &[
     "3fr", "arw", "cr2", "cr3", "dng", "iiq", "kdc", "mrw", "nef", "nrw", "orf", "pef", "raf",
     "raw", "rw2", "sr2", "srf", "x3f",
 ];
-
-/// 内嵌预览小于这个字节数就当没有：exiftool 取不到标签时输出为空，
-/// 个别机型会给出一个几十 KB 的小图标，撑不起 2400px 的预览。
-const MIN_PREVIEW_BYTES: usize = 40_000;
 
 pub fn is_raw(path: &Path) -> bool {
     let ext = match path.extension().and_then(|e| e.to_str()) {
@@ -93,22 +84,57 @@ pub fn open_image(path: &Path) -> Option<DynamicImage> {
     )
 }
 
-fn embedded_preview(path: &Path) -> Option<DynamicImage> {
-    let bytes = embedded_preview_bytes(path)?;
-    decode_reader(
-        image::io::Reader::new(std::io::Cursor::new(bytes))
-            .with_guessed_format()
-            .ok()?,
-    )
+pub(crate) fn decode_jpeg(bytes: &[u8]) -> Option<DynamicImage> {
+    decode_reader(image::io::Reader::with_format(
+        std::io::Cursor::new(bytes),
+        image::ImageFormat::Jpeg,
+    ))
 }
 
-fn embedded_preview_bytes(path: &Path) -> Option<Vec<u8>> {
-    // PreviewImage 是相机给的全尺寸 JPEG；老机身只有 ThumbnailImage 时退而求其次
-    for tag in ["-PreviewImage", "-ThumbnailImage"] {
-        if let Some(bytes) = exiftool_binary(path, tag) {
-            if bytes.len() >= MIN_PREVIEW_BYTES {
-                return Some(bytes);
+/// Decode at the nearest supported JPEG scale before the final resize.
+pub(crate) fn resized_jpeg(path: &Path, side: u16, quality: u8) -> Option<Vec<u8>> {
+    use image::ImageDecoder;
+    let mut scaled = None;
+    if is_raw(path) {
+        if let Some(bytes) = crate::embedded::preview(path) {
+            if let Ok(mut decoder) = image::codecs::jpeg::JpegDecoder::new(bytes.as_slice()) {
+                let (w, h) = decoder.dimensions();
+                if !crate::full_size::valid_dimensions(w as usize, h as usize) {
+                    return None;
+                }
+                if w.max(h) <= u32::from(side) {
+                    return Some(bytes);
+                }
+                if decoder.scale(side, side).is_ok() {
+                    scaled = DynamicImage::from_decoder(decoder).ok();
+                }
             }
+        }
+    }
+    let img = scaled.or_else(|| open_image(path))?;
+    let side = u32::from(side);
+    let mut buf = Vec::new();
+    img.thumbnail(side, side)
+        .write_to(
+            &mut std::io::Cursor::new(&mut buf),
+            image::ImageOutputFormat::Jpeg(quality),
+        )
+        .ok()?;
+    Some(buf)
+}
+
+fn embedded_preview(path: &Path) -> Option<DynamicImage> {
+    if let Some(img) = crate::embedded::preview(path).and_then(|data| decode_jpeg(&data)) {
+        return Some(img);
+    }
+    for tag in [
+        "-PreviewImage",
+        "-JpgFromRaw",
+        "-OtherImage",
+        "-ThumbnailImage",
+    ] {
+        if let Some(img) = exiftool_binary(path, tag).and_then(|bytes| decode_jpeg(&bytes)) {
+            return Some(img);
         }
     }
     None

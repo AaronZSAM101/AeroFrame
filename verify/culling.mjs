@@ -182,6 +182,19 @@ try {
     report('cancelling a full-resolution request terminates its worker');
   }
   for (const sample of samples) {
+    const file = encodeURIComponent(sample.file);
+    for (const route of ['thumb', 'preview']) {
+      const result = await app.api(`/${route}/RAW/${file}`);
+      assert.equal(result.status, 200, sample.file);
+      const size = jpegDimensions(Buffer.from(await result.arrayBuffer()));
+      assert.ok(Math.max(...size) <= (route === 'thumb' ? 400 : 2400));
+    }
+    const camera = await app.api(`/full/RAW/${file}?camera=true`);
+    if ([2415, 2418, 2783, 2348, 1084].includes(sample.id)) assert.equal(camera.status, 204, sample.file);
+    if ([771, 4659, 4662, 898, 1479, 1480].includes(sample.id)) assert.equal(camera.status, 200, sample.file);
+    if (camera.status === 200) {
+      assert.deepEqual(jpegDimensions(Buffer.from(await camera.arrayBuffer())), sample.dimensions);
+    }
     const response = await app.api(`/full/RAW/${encodeURIComponent(sample.file)}`);
     assert.equal(response.status, 200);
     const bytes = Buffer.from(await response.arrayBuffer());
@@ -199,8 +212,25 @@ try {
     await page.waitForFunction(() => document.querySelector('#v-raw-status')?.textContent === '全尺寸 RAW', { timeout: 100000 });
     await page.waitForFunction(() => document.querySelector('#v-img')?.naturalWidth > 2400);
     report('100% viewer switches from embedded preview to full-resolution RAW');
+    const withCamera = samples.find((s) => s.id === 898);
+    if (withCamera) {
+      await page.goto(`${cullBase}/cull/RAW/${encodeURIComponent(withCamera.file)}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#v-zoom-sel');
+      await page.select('#v-zoom-sel', 'actual');
+      const waitSource = (label) => page.waitForFunction((text) =>
+        document.querySelector('#v-raw-status')?.textContent === text && document.querySelector('#v-img')?.naturalWidth === 6016,
+        { timeout: 30000 }, label);
+      await waitSource('相机 JPEG → RAW');
+      const cameraUrl = await page.$eval('#v-img', (img) => img.src);
+      await page.click('#v-raw-status');
+      await waitSource('RAW → JPEG');
+      assert.notEqual(await page.$eval('#v-img', (img) => img.src), cameraUrl);
+      await page.click('#v-raw-status');
+      await waitSource('相机 JPEG → RAW');
+      report('camera JPEG and sensor RAW can be switched in both directions');
+    }
     if (process.platform !== 'win32') {
-      const source = samples[0];
+      const source = sample;
       const name = `mode-switch.${source.file.split('.').pop()}`;
       await fs.copyFile(path.join(process.env.RAW_SAMPLES_DIR, source.file), path.join(scratch, 'culling-photos/RAW', name));
       const workers = async () => (await promisify(execFile)('ps', ['-Ao', 'args='])).stdout.split('\n').filter((line) => line.includes('--decode-raw-worker') && line.includes(name));

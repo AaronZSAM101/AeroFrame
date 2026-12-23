@@ -78,6 +78,8 @@ impl Drop for JobGuard {
 #[derive(serde::Deserialize)]
 pub struct FullSizeQuery {
     request_id: Option<String>,
+    #[serde(default)]
+    camera: bool,
 }
 #[derive(serde::Deserialize)]
 pub struct CancelRequest {
@@ -101,6 +103,7 @@ pub async fn cancel_raw(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CacheKey {
+    camera: bool,
     path: PathBuf,
     modified: std::time::SystemTime,
     size: u64,
@@ -126,7 +129,8 @@ impl FullSizeCache {
         if data.len() > CACHE_BYTES {
             return;
         }
-        self.entries.retain(|(k, _)| k.path != key.path);
+        self.entries
+            .retain(|(k, _)| k.path != key.path || k.camera != key.camera);
         self.bytes = self.entries.iter().map(|(_, b)| b.len()).sum();
         while self.bytes + data.len() > CACHE_BYTES {
             if let Some((_, old)) = self.entries.pop_front() {
@@ -143,7 +147,7 @@ impl FullSizeCache {
     }
 }
 
-fn valid_dimensions(width: usize, height: usize) -> bool {
+pub(crate) fn valid_dimensions(width: usize, height: usize) -> bool {
     width > 0
         && height > 0
         && width <= 20000
@@ -151,9 +155,9 @@ fn valid_dimensions(width: usize, height: usize) -> bool {
         && (width as u64) * (height as u64) <= MAX_PIXELS
 }
 
-/// Internal CLI worker: writes a full-resolution, oriented sRGB JPEG to stdout.
+/// Write the matching camera JPEG (empty on a miss) or the developed sRGB image.
 /// RAW sensor dimensions are checked before allocating the decoded image.
-pub fn run_worker(path: &Path) -> Result<(), String> {
+pub fn run_worker(path: &Path, camera: bool) -> Result<(), String> {
     use rawler::{decoders::RawDecodeParams, imgop::develop::RawDevelop, rawsource::RawSource};
     if !crate::decode::is_raw(path) {
         return Err("RAW file required".into());
@@ -169,6 +173,31 @@ pub fn run_worker(path: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     if !valid_dimensions(dimensions.width, dimensions.height) {
         return Err("RAW dimensions exceed 80 MP or 20000 pixels per side".into());
+    }
+    if camera {
+        use std::io::Write;
+        let shape = dimensions
+            .crop_area
+            .or(dimensions.active_area)
+            .map(|area| (area.d.w, area.d.h))
+            .unwrap_or((dimensions.width, dimensions.height));
+        if let Some(jpeg) = crate::embedded::select(source.buf(), Some(shape)) {
+            let orientation = dimensions.orientation.to_u16();
+            if (2..=8).contains(&orientation) {
+                let img = crate::decode::decode_jpeg(jpeg.data).ok_or("invalid camera JPEG")?;
+                return image::codecs::jpeg::JpegEncoder::new_with_quality(
+                    std::io::stdout().lock(),
+                    95,
+                )
+                .encode_image(&orient(img, orientation))
+                .map_err(|e| e.to_string());
+            }
+            std::io::stdout()
+                .lock()
+                .write_all(jpeg.data)
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
     }
     drop(dimensions);
     let raw = decoder
@@ -209,10 +238,14 @@ fn orient(image: image::DynamicImage, orientation: u16) -> image::DynamicImage {
     }
 }
 
-async fn decode_worker(path: &Path) -> io::Result<Bytes> {
-    let mut child = tokio::process::Command::new(std::env::current_exe()?)
+async fn decode_worker(path: &Path, camera: bool) -> io::Result<Bytes> {
+    let mut command = tokio::process::Command::new(std::env::current_exe()?);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    let mut child = command
         .arg("--decode-raw-worker")
         .arg(path)
+        .args(camera.then_some("--camera"))
         .env("RAYON_NUM_THREADS", "2")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -232,6 +265,9 @@ async fn decode_worker(path: &Path) -> io::Result<Bytes> {
         return Err(io::Error::other("RAW JPEG exceeds 96 MiB"));
     }
     let status = child.wait().await?;
+    if camera && status.success() && data.is_empty() {
+        return Ok(Bytes::new());
+    }
     if !status.success() || !data.starts_with(&[0xff, 0xd8]) {
         return Err(io::Error::other("full-resolution RAW decoding failed"));
     }
@@ -267,7 +303,8 @@ impl MessageBody for RawBody {
     }
 }
 
-/// GET /full/:path: full-resolution developed RAW; path failures have HTTP status codes,
+/// GET /full/:path?camera=true returns a matching camera JPEG or 204.
+/// The default develops the sensor data. Path failures have HTTP status codes,
 /// worker failures terminate the JPEG stream so clients can retain their preview.
 pub async fn serve_full_size(
     subpath: web::Path<String>,
@@ -297,7 +334,9 @@ pub async fn serve_full_size(
     if metadata.len() > MAX_INPUT {
         return HttpResponse::PayloadTooLarge().finish();
     }
+    let camera = query.camera;
     let key = CacheKey {
+        camera,
         path: path.clone(),
         modified: metadata.modified().unwrap_or(std::time::UNIX_EPOCH),
         size: metadata.len(),
@@ -337,45 +376,57 @@ pub async fn serve_full_size(
     } else {
         (None, None)
     };
-    let body = RawBody {
-        pending: Some(Box::pin(async move {
-            let _job = job;
-            let decode = tokio::time::timeout(Duration::from_secs(90), async {
-                let _permit = RAW_SLOT.acquire().await.map_err(io::Error::other)?;
-                if !current(&state) {
-                    return Err(io::Error::other("photo library changed"));
-                }
-                if let Some(bytes) = state.full_size_cache.lock().await.get(&key) {
-                    return Ok(bytes);
-                }
-                let data = decode_worker(&path).await?;
-                let unchanged = tokio::fs::metadata(&path)
-                    .await
-                    .is_ok_and(|m| m.len() == key.size && m.modified().ok() == Some(key.modified));
-                if !current(&state) || !unchanged {
-                    return Err(io::Error::other("photo changed during RAW decoding"));
-                }
-                state.full_size_cache.lock().await.insert(key, data.clone());
-                Ok(data)
-            });
-            let cancel = async {
-                if let Some(receiver) = &mut cancelled {
-                    if !*receiver.borrow() {
-                        let _ = receiver.changed().await;
-                    }
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            };
-            let result = tokio::select! {
-                result = decode => result.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "RAW decoding timed out"))?,
-                _ = cancel => Err(io::Error::new(io::ErrorKind::Interrupted, "RAW request cancelled")),
-            };
-            if let Err(error) = &result {
-                tracing::warn!("Full-size RAW: {error}");
+    let pending = async move {
+        let _job = job;
+        let decode = tokio::time::timeout(Duration::from_secs(90), async {
+            let _permit = RAW_SLOT.acquire().await.map_err(io::Error::other)?;
+            if !current(&state) {
+                return Err(io::Error::other("photo library changed"));
             }
-            result
-        })),
+            if let Some(bytes) = state.full_size_cache.lock().await.get(&key) {
+                return Ok(bytes);
+            }
+            let data = decode_worker(&path, camera).await?;
+            let unchanged = tokio::fs::metadata(&path)
+                .await
+                .is_ok_and(|m| m.len() == key.size && m.modified().ok() == Some(key.modified));
+            if !current(&state) || !unchanged {
+                return Err(io::Error::other("photo changed during RAW decoding"));
+            }
+            if !data.is_empty() {
+                state.full_size_cache.lock().await.insert(key, data.clone());
+            }
+            Ok(data)
+        });
+        let cancel = async {
+            if let Some(receiver) = &mut cancelled {
+                if !*receiver.borrow() {
+                    let _ = receiver.changed().await;
+                }
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        let result = tokio::select! {
+            result = decode => result.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "RAW decoding timed out"))?,
+            _ = cancel => Err(io::Error::new(io::ErrorKind::Interrupted, "RAW request cancelled")),
+        };
+        if let Err(error) = &result {
+            tracing::warn!("Full-size RAW: {error}");
+        }
+        result
+    };
+    if camera {
+        return match pending.await {
+            Ok(bytes) if !bytes.is_empty() => HttpResponse::Ok()
+                .content_type("image/jpeg")
+                .insert_header((header::CACHE_CONTROL, "private, no-cache"))
+                .body(bytes),
+            _ => HttpResponse::NoContent().finish(),
+        };
+    }
+    let body = RawBody {
+        pending: Some(Box::pin(pending)),
     };
     HttpResponse::Ok()
         .content_type("image/jpeg")
@@ -388,6 +439,7 @@ mod tests {
     use super::*;
     fn key(name: &str) -> CacheKey {
         CacheKey {
+            camera: false,
             path: name.into(),
             modified: std::time::UNIX_EPOCH,
             size: 1,
@@ -427,6 +479,19 @@ mod tests {
         assert!(cache.get(&key("a")).is_none());
         assert_eq!(cache.get(&changed).unwrap(), Bytes::from_static(&[4]));
         assert!(cache.bytes <= CACHE_BYTES);
+    }
+    #[test]
+    fn camera_and_developed_jpegs_are_cached_separately() {
+        let mut cache = FullSizeCache::default();
+        let raw = key("photo");
+        let camera = CacheKey {
+            camera: true,
+            ..raw.clone()
+        };
+        cache.insert(camera.clone(), Bytes::from_static(b"camera"));
+        cache.insert(raw.clone(), Bytes::from_static(b"raw"));
+        assert_eq!(cache.get(&camera).unwrap(), "camera");
+        assert_eq!(cache.get(&raw).unwrap(), "raw");
     }
     #[test]
     fn all_exif_orientations_preserve_pixels() {

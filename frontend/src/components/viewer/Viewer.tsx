@@ -908,11 +908,12 @@ export function Viewer({
                   <button
                     id="v-raw-status"
                     className={fullSize.status === 'error' ? 'raw-error' : undefined}
-                    disabled={fullSize.status !== 'error'}
-                    onClick={fullSize.retry}
-                    title={fullSize.status === 'error' ? '当前显示内嵌预览。点击重试全尺寸 RAW 解码。' : undefined}
+                    disabled={fullSize.status === 'loading' || (fullSize.status === 'ready' && !fullSize.forceRaw)}
+                    onClick={fullSize.status === 'error' ? fullSize.retry : fullSize.toggle}
+                    title={fullSize.status === 'camera' ? '当前显示全尺寸相机 JPEG，点击解码 RAW'
+                      : fullSize.forceRaw ? '点击切回相机 JPEG' : undefined}
                   >
-                    {fullSize.status === 'loading' ? '全尺寸解码…' : fullSize.status === 'ready' ? '全尺寸 RAW' : '预览 · 重试全尺寸'}
+                    {fullSize.status === 'loading' ? '全尺寸解码…' : fullSize.status === 'camera' ? '相机 JPEG → RAW' : fullSize.status === 'ready' ? (fullSize.forceRaw ? 'RAW → JPEG' : '全尺寸 RAW') : '预览 · 重试全尺寸'}
                   </button>
                 )}
                 <select
