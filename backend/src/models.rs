@@ -184,10 +184,8 @@ pub struct AppState {
     pub phash_warmup_running: Arc<Mutex<bool>>,
     /// 相对路径 → 人工编辑后的 EXIF 覆盖值
     pub exif_overrides: Arc<RwLock<HashMap<String, ExifData>>>,
-    /// 相对路径 → 筛图标签（星级 / 保留标记）
-    pub cull_tags: Arc<RwLock<HashMap<String, CullTag>>>,
-    /// 串行化筛图标签的写盘：先拿锁再拍快照，避免并发更新时旧快照覆盖新快照
-    pub cull_tags_lock: Arc<tokio::sync::Mutex<()>>,
+    /// 在 photos_dir 写锁下切换；同一目录共享标签与文件操作锁。
+    pub library: Arc<std::sync::RwLock<Arc<crate::culling::Library>>>,
     /// 相对路径 → 图片文字识别出的机号（文件名读不出机号时用它补）
     pub reg_detect: Arc<RwLock<HashMap<String, DetectedReg>>>,
     /// 文件夹（'' 表示库根）→ 拍摄点档案
@@ -196,12 +194,19 @@ pub struct AppState {
     pub livery_watch: Arc<RwLock<HashMap<String, WatchItem>>>,
     /// 「机场/日期」→ 最近一次成功读到的排班提醒，5 分钟内直接复用
     pub livery_feed: Arc<RwLock<HashMap<String, crate::livery::FeedOutcome>>>,
-    /// 串行化会读写 .trash 及 manifest 的批次，避免并发 apply 互相覆盖映射
-    pub trash_lock: Arc<tokio::sync::Mutex<()>>,
     /// 照片目录切换代数：切换后递增，用来丢弃旧目录的在途结果
     pub dir_generation: Arc<std::sync::atomic::AtomicU64>,
     /// 最近一次照片扫描的结果摘要（含错误），供 /api/scan/status 与界面提示使用
     pub last_scan: Arc<RwLock<ScanStatus>>,
+}
+
+impl AppState {
+    pub fn library(&self) -> Arc<crate::culling::Library> {
+        self.library
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
 }
 
 /// 单条扫描错误（目录不可读、路径过长等）

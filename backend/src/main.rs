@@ -223,13 +223,14 @@ async fn initialize_workspace(
         similar_jobs: Arc::new(RwLock::new(HashMap::new())),
         phash_warmup_running: Arc::new(std::sync::Mutex::new(false)),
         exif_overrides: Arc::new(RwLock::new(HashMap::new())),
-        cull_tags: Arc::new(RwLock::new(HashMap::new())),
-        cull_tags_lock: Arc::new(tokio::sync::Mutex::new(())),
+        library: Arc::new(std::sync::RwLock::new(
+            culling::Library::open(&photos_dir).await,
+        )),
         reg_detect: Arc::new(RwLock::new(HashMap::new())),
         spots: Arc::new(RwLock::new(HashMap::new())),
         livery_watch: Arc::new(RwLock::new(HashMap::new())),
         livery_feed: Arc::new(RwLock::new(HashMap::new())),
-        trash_lock: Arc::new(tokio::sync::Mutex::new(())),
+
         dir_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         last_scan: Arc::new(RwLock::new(photo_viewer::models::ScanStatus::default())),
     };
@@ -315,24 +316,6 @@ async fn initialize_workspace(
             tracing::info!(
                 "Loaded exif overrides from {} ({} entries)",
                 exif_override_load_file.display(),
-                guard.len()
-            );
-        }
-    }
-
-    // 筛图标签（.photo_viewer/cull_tags.json）：星级和「保留」标记
-    let cull_tags_file = {
-        let pd = state.photos_dir.read().await.clone();
-        cache_paths::cull_tags(&pd)
-    };
-    {
-        let tags = culling::load_cull_tags(&cull_tags_file).await;
-        if !tags.is_empty() {
-            let mut guard = state.cull_tags.write().await;
-            *guard = tags;
-            tracing::info!(
-                "Loaded cull tags from {} ({} entries)",
-                cull_tags_file.display(),
                 guard.len()
             );
         }
@@ -753,6 +736,58 @@ async fn main() {
 mod workspace_tests {
     use super::*;
     use actix_web::{http::StatusCode, test};
+
+    #[actix_web::test]
+    async fn shared_library_keeps_tags_across_queues_and_reopen() {
+        let dir = std::env::temp_dir().join(format!("shared-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in ["a.jpg", "b.jpg"] {
+            std::fs::write(dir.join(file), b"test").unwrap();
+        }
+        let a = web::Data::new(initialize_workspace(dir.clone(), false, "culling").await);
+        let b = web::Data::new(initialize_workspace(dir.join("."), false, "finished").await);
+        assert!(Arc::ptr_eq(&a.library(), &b.library()));
+        let response = culling::update_cull(
+            a.clone(),
+            web::Json(culling::CullUpdateRequest {
+                src: "a.jpg".into(),
+                rating: Some(5),
+                keep: Some(true),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        for (src, dst) in [("b.jpg", "c.jpg"), ("a.jpg", "d.jpg")] {
+            let body = serde_json::json!({"kind":"rename","src":src,"dst":dst}).to_string();
+            assert_eq!(
+                file_ops::stage_op(b.clone(), body.into()).await.status(),
+                StatusCode::CREATED
+            );
+            assert!(a.staged_ops.read().await.is_empty());
+            assert_eq!(
+                file_ops::apply_stage(b.clone()).await.status(),
+                StatusCode::OK
+            );
+            let key = if src == "a.jpg" { "d.jpg" } else { "a.jpg" };
+            let tags = culling::load_cull_tags(&cache_paths::cull_tags(&dir))
+                .await
+                .unwrap();
+            assert_eq!(
+                tags[key],
+                photo_viewer::CullTag {
+                    rating: 5,
+                    keep: true
+                }
+            );
+            assert_eq!(*a.library().tags.read().await, tags);
+        }
+        let old = Arc::downgrade(&a.library());
+        drop(a);
+        drop(b);
+        assert!(old.upgrade().is_none());
+        assert!(culling::Library::open(&dir).await.tags.read().await["d.jpg"].keep);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[actix_web::test]
     async fn workspace_routes_isolate_libraries_and_pending_operations() {

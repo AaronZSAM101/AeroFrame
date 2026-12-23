@@ -515,9 +515,13 @@ pub async fn list_photos(q: web::Query<PhotosQuery>, state: web::Data<AppState>)
 
     // 步骤1：在blocking池中遍历文件系统，避免阻塞tokio
     // 目录快照与代数一起取：切换照片目录后，旧目录的在途结果不再写回共享缓存
-    let (photos_dir, scan_generation) = {
+    let (photos_dir, scan_generation, library) = {
         let pd = state.photos_dir.read().await;
-        (pd.clone(), state.dir_generation.load(Ordering::SeqCst))
+        (
+            pd.clone(),
+            state.dir_generation.load(Ordering::SeqCst),
+            state.library(),
+        )
     };
     let outcome = tokio::task::spawn_blocking(move || collect_photo_entries(photos_dir, None))
         .await
@@ -540,7 +544,7 @@ pub async fn list_photos(q: web::Query<PhotosQuery>, state: web::Data<AppState>)
     };
     // 筛图标签：没有条目的照片用 CullTag 的默认值（0 星、不保留）补齐
     let cull_tags = {
-        let guard = state.cull_tags.read().await;
+        let guard = library.tags.read().await;
         guard.clone()
     };
     // 图片文字识别出来的机号：文件名读不出时才用得上
@@ -1187,6 +1191,8 @@ pub async fn set_photos_dir(
         return HttpResponse::InternalServerError()
             .body(format!("failed to save workspace directory: {error}"));
     }
+    let library = crate::culling::Library::open(&p).await;
+    *state.library.write().unwrap_or_else(|e| e.into_inner()) = library;
     *library_guard = p.clone();
     state.dir_generation.fetch_add(1, Ordering::SeqCst);
     state.meta_cache.write().await.clear();
@@ -1207,13 +1213,6 @@ pub async fn set_photos_dir(
     {
         let mut g = state.exif_overrides.write().await;
         *g = overrides;
-    }
-
-    // 筛图标签同样跟着库走：新库没有 cull_tags.json 时读到空表，旧库的标签随之丢弃
-    let cull_tags = crate::culling::load_cull_tags(&cache_paths::cull_tags(&p)).await;
-    {
-        let mut g = state.cull_tags.write().await;
-        *g = cull_tags;
     }
 
     // 机号识别结果跟着库走：新库没有 reg_detect.json 时 load_detect 返回空表，正好把旧库的清掉

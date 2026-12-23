@@ -5,7 +5,11 @@
 
 use actix_web::{web, HttpResponse};
 use serde::Deserialize;
-use std::{collections::HashMap, path::Path, sync::atomic::Ordering};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{atomic::Ordering, Arc, LazyLock, Weak},
+};
 use tokio::fs;
 
 use crate::{
@@ -14,11 +18,61 @@ use crate::{
     paths,
 };
 
-/// 读取标签文件。文件缺失或内容损坏时按空表处理，不阻塞照片库使用。
-pub async fn load_cull_tags(path: &Path) -> HashMap<String, CullTag> {
-    match fs::read_to_string(path).await {
-        Ok(text) => serde_json::from_str::<HashMap<String, CullTag>>(&text).unwrap_or_default(),
-        Err(_) => HashMap::new(),
+/// 工作区只持有当前图库，最后一个工作区离开后可释放整份标签。
+#[derive(Default)]
+pub struct Library {
+    pub tags: tokio::sync::RwLock<HashMap<String, CullTag>>,
+    pub files: tokio::sync::Mutex<()>,
+    load_error: Option<String>,
+    tag_file: Option<PathBuf>,
+}
+
+impl Library {
+    pub async fn open(root: &Path) -> Arc<Self> {
+        static OPEN: LazyLock<tokio::sync::Mutex<HashMap<PathBuf, Weak<Library>>>> =
+            LazyLock::new(Default::default);
+        let key = fs::canonicalize(root)
+            .await
+            .unwrap_or_else(|_| root.to_owned());
+        let mut open = OPEN.lock().await;
+        if let Some(library) = open.get(&key).and_then(Weak::upgrade) {
+            return library;
+        }
+        open.retain(|_, lib| lib.strong_count() > 0);
+        let path = cache_paths::cull_tags(root);
+        let mut library = Self::default();
+        match load_cull_tags(&path).await {
+            Ok(tags) => *library.tags.get_mut() = tags,
+            Err(error) => {
+                tracing::error!("Failed to read {}: {error}", path.display());
+                library.load_error = Some(format!("筛图标签读取失败，已暂停写入：{error}"));
+            }
+        }
+        library.tag_file = Some(path);
+        let library = Arc::new(library);
+        open.insert(key, Arc::downgrade(&library));
+        library
+    }
+
+    fn tag_path(&self, root: &Path) -> PathBuf {
+        self.tag_file
+            .clone()
+            .unwrap_or_else(|| cache_paths::cull_tags(root))
+    }
+
+    pub fn check_writable(&self) -> Result<(), String> {
+        match &self.load_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+}
+
+pub async fn load_cull_tags(path: &Path) -> std::io::Result<HashMap<String, CullTag>> {
+    match fs::read(path).await {
+        Ok(data) => Ok(serde_json::from_slice(&data)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(error) => Err(error),
     }
 }
 
@@ -56,22 +110,20 @@ pub async fn persist_cull_tags_atomic(
     Ok(())
 }
 
-/// 把当前内存里的标签快照落盘。
-///
-/// 写盘串行化锁在拍快照之前取得：API 更新与批次应用并发时，后写的一方
-/// 拿到的一定是最新的 HashMap，不会出现旧快照覆盖新标签而丢更新。
+/// 调用方持有目录读锁和当前图库的 files 锁。
 pub async fn persist_cull_tags(
     state: &AppState,
     photos_dir: &Path,
     generation: u64,
 ) -> Result<(), String> {
-    let _guard = state.cull_tags_lock.lock().await;
+    let library = state.library();
+    library.check_writable()?;
     // 目录已切换就别把新库的标签写回旧库的状态文件（反之亦然）
     if state.dir_generation.load(Ordering::SeqCst) != generation {
         return Ok(());
     }
-    let snapshot = state.cull_tags.read().await.clone();
-    persist_cull_tags_atomic(&cache_paths::cull_tags(photos_dir), &snapshot).await
+    let snapshot = library.tags.read().await.clone();
+    persist_cull_tags_atomic(&library.tag_path(photos_dir), &snapshot).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -130,17 +182,18 @@ pub async fn update_cull(
 
     // Hold the library stable while resolving the photo and committing its tags.
     let photos_dir = state.photos_dir.read().await;
-    let _files = state.trash_lock.lock().await;
+    let library = state.library();
+    let _files = library.files.lock().await;
+    if let Err(error) = library.check_writable() {
+        return HttpResponse::InternalServerError().body(error);
+    }
     if let Err(error) = paths::resolve_user_file(&photos_dir, &req.src).await {
         return crate::handlers::path_error_response(error);
     }
-    let _persist = state.cull_tags_lock.lock().await;
-    let mut tags = state.cull_tags.write().await;
+    let mut tags = library.tags.write().await;
     let mut snapshot = tags.clone();
     let updated = req.apply(&mut snapshot);
-    if let Err(error) =
-        persist_cull_tags_atomic(&cache_paths::cull_tags(&photos_dir), &snapshot).await
-    {
+    if let Err(error) = persist_cull_tags_atomic(&library.tag_path(&photos_dir), &snapshot).await {
         return HttpResponse::InternalServerError().body(error);
     }
     *tags = snapshot;
@@ -200,14 +253,14 @@ mod tests {
         );
 
         persist_cull_tags_atomic(&path, &map).await.expect("write");
-        assert_eq!(load_cull_tags(&path).await, map);
+        assert_eq!(load_cull_tags(&path).await.unwrap(), map);
 
         // 再写一份不同的快照，确认 rename 替换正式文件后仍是完整 JSON
         map.remove("Beta/b.jpg");
         persist_cull_tags_atomic(&path, &map)
             .await
             .expect("replace");
-        assert_eq!(load_cull_tags(&path).await, map);
+        assert_eq!(load_cull_tags(&path).await.unwrap(), map);
 
         let leftovers: Vec<String> = read_dir(path.parent().unwrap())
             .unwrap()
@@ -229,7 +282,8 @@ mod tests {
             keep: true,
         };
         state
-            .cull_tags
+            .library()
+            .tags
             .write()
             .await
             .insert("a.jpg".into(), previous);
@@ -246,7 +300,21 @@ mod tests {
             response.status(),
             actix_web::http::StatusCode::INTERNAL_SERVER_ERROR
         );
-        assert_eq!(state.cull_tags.read().await.get("a.jpg"), Some(&previous));
+        assert_eq!(
+            state.library().tags.read().await.get("a.jpg"),
+            Some(&previous)
+        );
+    }
+
+    #[tokio::test]
+    async fn corrupt_tags_remain_recoverable() {
+        let tmp = TempDir::new();
+        let file = cache_paths::cull_tags(&tmp.0);
+        create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"{broken").unwrap();
+        let library = Library::open(&tmp.0).await;
+        assert!(library.check_writable().is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"{broken");
     }
 
     #[tokio::test]
@@ -264,7 +332,7 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), actix_web::http::StatusCode::FORBIDDEN);
-        assert!(state.cull_tags.read().await.is_empty());
+        assert!(state.library().tags.read().await.is_empty());
         assert!(!cache_paths::state_dir(&tmp.0).exists());
     }
 

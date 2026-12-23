@@ -39,7 +39,8 @@ async fn move_cache_entries(state: &AppState, old_key: &str, new_key: &str) {
 
     // 筛图标签跟着文件走。目标路径可能被 replace 覆盖过，那里的旧标签属于已消失的文件，
     // 必须换成本次迁入文件的标签（源文件没有标签时目标也要回到默认值）。
-    let mut cull_tags = state.cull_tags.write().await;
+    let library = state.library();
+    let mut cull_tags = library.tags.write().await;
     let moved = cull_tags.remove(old_key);
     cull_tags.remove(new_key);
     if let Some(tag) = moved {
@@ -65,7 +66,7 @@ async fn copy_cache_entries(state: &AppState, src_key: &str, dst_key: &str) {
     // reg_detect 要复制：两份文件像素相同，机身文字读出来的就是同一个机号
     duplicate!(reg_detect);
     // 筛图标签不复制：新照片从默认标签开始，目标位置原有的旧标签也一并清掉
-    state.cull_tags.write().await.remove(dst_key);
+    state.library().tags.write().await.remove(dst_key);
 }
 
 /// delete 成功后：主动清除已删文件的缓存，避免等待下次 list_photos 才清理
@@ -502,7 +503,7 @@ async fn execute_staged_op(
                 .map_err(|e| fail(e, false))?;
             remove_cache_entries(state, &op.src).await;
             // 筛图标签随删除一起消失（remove_cache_entries 还与 EXIF 编辑共用，不能加在那里）
-            state.cull_tags.write().await.remove(&op.src);
+            state.library().tags.write().await.remove(&op.src);
             Ok(true)
         }
         OpKind::Restore => {
@@ -840,9 +841,13 @@ pub async fn apply_stage(state: web::Data<AppState>) -> HttpResponse {
         }));
     }
 
-    // 步骤4：回收站 manifest。apply 之间用 trash_lock 串行，避免并发批次互相覆盖映射；
+    // 步骤4：回收站 manifest。同库操作用 files 锁串行，避免并发批次互相覆盖映射；
     // 整个准备过程在取走队列之前，失败时操作仍完整留在队列里。
-    let _trash_guard = state.trash_lock.lock().await;
+    let library = state.library();
+    let _trash_guard = library.files.lock().await;
+    if let Err(error) = library.check_writable() {
+        return HttpResponse::InternalServerError().json(json!({"error": error}));
+    }
     let mut trash_manifest = read_trash_manifest(&trash_dir).await;
     if reconcile_trash_manifest(&trash_dir, &mut trash_manifest).await {
         if let Err(e) = write_trash_manifest(&trash_dir, &trash_manifest).await {
@@ -922,7 +927,13 @@ pub async fn apply_stage(state: web::Data<AppState>) -> HttpResponse {
         // 筛图标签同样一批只落盘一次；失败/中止前已应用的操作也要写进去
         if let Err(e) = crate::culling::persist_cull_tags(&state, &photos_dir, dir_generation).await
         {
-            tracing::warn!("Failed to persist cull tags after batch: {e}");
+            tracing::error!("Failed to persist cull tags after batch: {e}");
+            if failure.is_none() {
+                return HttpResponse::InternalServerError().json(json!({
+                    "error": format!("已执行 {applied} 项操作，筛图标签保存失败：{e}"),
+                    "applied": applied, "results": results, "pending": state.staged_ops.read().await.len()
+                }));
+            }
         }
     }
 
@@ -973,16 +984,16 @@ pub async fn apply_stage(state: web::Data<AppState>) -> HttpResponse {
 
 /// 列出垃圾桶中的文件
 pub async fn list_trash(state: web::Data<AppState>) -> HttpResponse {
-    let trash_dir = {
-        let pd = state.photos_dir.read().await.clone();
-        pd.join(".trash")
-    };
+    let pd = state.photos_dir.read().await;
+    let trash_dir = pd.join(".trash");
+    let library = state.library();
     let mut items = Vec::new();
+    let guard = library.files.try_lock();
     let mut manifest = read_trash_manifest(&trash_dir).await;
     // 只读模式绝不允许一次 GET 触发改名或写盘；可写实例里顺带修复旧命名与陈旧映射，
     // try_lock 失败说明正有批次在跑，这次就只列不改。
     if !state.read_only {
-        if let Ok(_guard) = state.trash_lock.try_lock() {
+        if let Ok(_guard) = guard {
             if reconcile_trash_manifest(&trash_dir, &mut manifest).await {
                 if let Err(e) = write_trash_manifest(&trash_dir, &manifest).await {
                     tracing::warn!("Failed to persist reconciled trash manifest: {}", e);
@@ -1054,7 +1065,6 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn test_state(photos_dir: &FsPath) -> AppState {
-        use crate::models::CullTag;
         use std::sync::{Arc, Mutex};
         use tokio::sync::RwLock;
 
@@ -1073,13 +1083,12 @@ pub(crate) mod tests {
             similar_jobs: Arc::new(RwLock::new(HashMap::new())),
             phash_warmup_running: Arc::new(Mutex::new(false)),
             exif_overrides: Arc::new(RwLock::new(HashMap::new())),
-            cull_tags: Arc::new(RwLock::new(HashMap::<String, CullTag>::new())),
-            cull_tags_lock: Arc::new(tokio::sync::Mutex::new(())),
+            library: Default::default(),
             reg_detect: Arc::new(RwLock::new(HashMap::new())),
             spots: Arc::new(RwLock::new(HashMap::new())),
             livery_watch: Arc::new(RwLock::new(HashMap::new())),
             livery_feed: Arc::new(RwLock::new(HashMap::new())),
-            trash_lock: Arc::new(tokio::sync::Mutex::new(())),
+
             dir_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             last_scan: Arc::new(RwLock::new(crate::models::ScanStatus::default())),
         }
@@ -1360,7 +1369,8 @@ pub(crate) mod tests {
         write_file(&tmp.0.join("a.jpg"), "AAA").unwrap();
         let state = test_state(&tmp.0);
         state
-            .cull_tags
+            .library()
+            .tags
             .write()
             .await
             .insert("a.jpg".to_string(), tag(4, true));
@@ -1379,7 +1389,8 @@ pub(crate) mod tests {
         .unwrap();
 
         assert!(changed);
-        let tags = state.cull_tags.read().await;
+        let library = state.library();
+        let tags = library.tags.read().await;
         assert!(!tags.contains_key("a.jpg"));
         assert_eq!(tags.get("moved/a.jpg"), Some(&tag(4, true)));
     }
@@ -1390,7 +1401,8 @@ pub(crate) mod tests {
         write_file(&tmp.0.join("a.jpg"), "AAA").unwrap();
         let state = test_state(&tmp.0);
         state
-            .cull_tags
+            .library()
+            .tags
             .write()
             .await
             .insert("a.jpg".to_string(), tag(5, true));
@@ -1408,7 +1420,8 @@ pub(crate) mod tests {
         .await
         .unwrap();
 
-        let tags = state.cull_tags.read().await;
+        let library = state.library();
+        let tags = library.tags.read().await;
         assert_eq!(tags.get("a.jpg"), Some(&tag(5, true)));
         assert!(!tags.contains_key("copy.jpg"));
     }
@@ -1419,7 +1432,8 @@ pub(crate) mod tests {
         write_file(&tmp.0.join("a.jpg"), "AAA").unwrap();
         let state = test_state(&tmp.0);
         state
-            .cull_tags
+            .library()
+            .tags
             .write()
             .await
             .insert("a.jpg".to_string(), tag(3, false));
@@ -1438,7 +1452,7 @@ pub(crate) mod tests {
         .unwrap();
 
         assert!(changed);
-        assert!(!state.cull_tags.read().await.contains_key("a.jpg"));
+        assert!(!state.library().tags.read().await.contains_key("a.jpg"));
     }
 
     #[tokio::test]
@@ -1446,14 +1460,15 @@ pub(crate) mod tests {
         let tmp = TempDir::new();
         let state = test_state(&tmp.0);
         state
-            .cull_tags
+            .library()
+            .tags
             .write()
             .await
             .insert("old.jpg".to_string(), tag(5, true));
 
         // 源文件没有标签；目标的旧标签属于被覆盖的文件，不能留下
         move_cache_entries(&state, "new.jpg", "old.jpg").await;
-        assert!(!state.cull_tags.read().await.contains_key("old.jpg"));
+        assert!(!state.library().tags.read().await.contains_key("old.jpg"));
     }
 
     #[tokio::test]
@@ -1461,13 +1476,15 @@ pub(crate) mod tests {
         let tmp = TempDir::new();
         let state = test_state(&tmp.0);
         {
-            let mut tags = state.cull_tags.write().await;
+            let library = state.library();
+            let mut tags = library.tags.write().await;
             tags.insert("a.jpg".to_string(), tag(5, true));
             tags.insert("b.jpg".to_string(), tag(2, false));
         }
 
         copy_cache_entries(&state, "a.jpg", "b.jpg").await;
-        let tags = state.cull_tags.read().await;
+        let library = state.library();
+        let tags = library.tags.read().await;
         assert_eq!(tags.get("a.jpg"), Some(&tag(5, true)));
         assert!(!tags.contains_key("b.jpg"));
     }
@@ -1478,7 +1495,8 @@ pub(crate) mod tests {
         write_file(&tmp.0.join("a.jpg"), "AAA").unwrap();
         let state = test_state(&tmp.0);
         state
-            .cull_tags
+            .library()
+            .tags
             .write()
             .await
             .insert("a.jpg".to_string(), tag(2, true));
@@ -1494,7 +1512,7 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_eq!(
-            state.cull_tags.read().await.get("a.jpg"),
+            state.library().tags.read().await.get("a.jpg"),
             Some(&tag(2, true))
         );
     }
@@ -1505,7 +1523,8 @@ pub(crate) mod tests {
         write_file(&tmp.0.join("a.jpg"), "AAA").unwrap();
         let state = test_state(&tmp.0);
         state
-            .cull_tags
+            .library()
+            .tags
             .write()
             .await
             .insert("a.jpg".to_string(), tag(5, true));
@@ -1519,7 +1538,9 @@ pub(crate) mod tests {
         assert_eq!(response.status().as_u16(), 500);
 
         // move 已经应用、后面的 delete 失败：落盘快照必须包含已应用的 move
-        let on_disk = crate::culling::load_cull_tags(&cache_paths::cull_tags(&tmp.0)).await;
+        let on_disk = crate::culling::load_cull_tags(&cache_paths::cull_tags(&tmp.0))
+            .await
+            .unwrap();
         assert_eq!(on_disk.get("b.jpg"), Some(&tag(5, true)));
         assert!(!on_disk.contains_key("a.jpg"));
     }
