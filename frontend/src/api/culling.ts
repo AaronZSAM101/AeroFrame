@@ -17,6 +17,12 @@ async function send(src: string, patch: CullPatch): Promise<CullTag> {
 }
 
 export const CullingApi = {
+  async flush(): Promise<void> {
+    const results = await Promise.allSettled([...queues.values()]);
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure?.status === 'rejected') throw failure.reason;
+  },
+
   update(src: string, patch: CullPatch): Promise<CullTag> {
     const previous = queues.get(src) ?? Promise.resolve<CullTag>({ rating: 0, keep: false });
     const next = previous.catch(() => undefined).then(() => send(src, patch));

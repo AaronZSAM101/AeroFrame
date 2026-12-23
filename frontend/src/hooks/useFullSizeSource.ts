@@ -91,10 +91,15 @@ export function useFullSizeSource(
     }).catch(() => {
       if (!controller.signal.aborted) setState({ key, status: 'error' });
     });
-    return () => {
+    const cancel = () => {
       for (const id of pending) void PhotosApi.cancelFullSize(id).catch(() => {});
       controller.abort();
       clearTimeout(prefetchTimer);
+    };
+    window.addEventListener('pagehide', cancel);
+    return () => {
+      window.removeEventListener('pagehide', cancel);
+      cancel();
     };
   }, [key, previousKey, nextKey, enabled, attempt]);
 

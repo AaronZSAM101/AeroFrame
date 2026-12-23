@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Button, Input, Modal } from 'antd';
+import { CullingApi } from '../../api/culling';
+import { PhotosApi } from '../../api/photos';
+import { workspaceLabel } from '../../utils/workspace';
 import { StageApi } from '../../api/stage';
 import { errorText } from '../../utils/errors';
 
@@ -19,6 +22,7 @@ export function SetDirModal({ open, onClose, onChanged }: SetDirModalProps) {
     if (!open) return;
     setMessage('');
     let active = true;
+    PhotosApi.getConfig().then((config) => { if (active) setPath(config.needsLibrary ? '' : config.photosDir ?? ''); }).catch(() => {});
     StageApi.allowSetDir().then((config) => { if (active) setNativePicker(!!config.nativePicker); }).catch(() => { if (active) setNativePicker(false); });
     return () => { active = false; };
   }, [open]);
@@ -43,6 +47,7 @@ export function SetDirModal({ open, onClose, onChanged }: SetDirModalProps) {
     }
     setBusy(true);
     try {
+      await CullingApi.flush();
       await StageApi.setPhotosDir(value);
       setMessage('切换成功，正在刷新照片…');
       await onChanged();
@@ -61,11 +66,11 @@ export function SetDirModal({ open, onClose, onChanged }: SetDirModalProps) {
       closable={!busy}
       maskClosable={!busy}
       keyboard={!busy}
-      title="选择照片目录"
+      title={`设置${workspaceLabel}目录`}
       width={520}
       footer={[
         <Button key="cancel" disabled={busy} onClick={onClose}>取消</Button>,
-        <Button key="ok" type="primary" loading={busy} onClick={commit}>切换目录</Button>,
+        <Button key="ok" type="primary" loading={busy} onClick={commit}>保存目录</Button>,
       ]}
       destroyOnHidden
     >

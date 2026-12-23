@@ -1,3 +1,4 @@
+import { rememberWorkspaceLocation, workspaceMode, workspacePath } from '../utils/workspace';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntdApp, Button } from 'antd';
 import type { MouseEvent } from 'react';
@@ -208,7 +209,7 @@ export function GalleryPage() {
 
   const pushPage = (path: string) => {
     const url = new URL(window.location.href);
-    url.pathname = path;
+    url.pathname = workspacePath(path);
     const state =
       window.history.state && typeof window.history.state === 'object'
         ? window.history.state
@@ -232,6 +233,7 @@ export function GalleryPage() {
 
   const openPhotoPage = (sp: string) => {
     if (!sp) return;
+    if (workspaceMode === 'culling') { openCullPage(sp); return; }
     pushPage(`/view/${encodePath(sp)}`);
     setViewerSp(sp);
     setCullSp(null);
@@ -249,11 +251,6 @@ export function GalleryPage() {
       filtered.find((photo) => photo.folder === folder) ??
       photos.find((photo) => photo.folder === folder);
     if (first) openCullPage(subpath(first));
-  };
-
-  const openCullFromPhoto = () => {
-    if (!viewerPhoto) return;
-    openCullPage(subpath(viewerPhoto));
   };
 
   // ── 数据加载 ────────────────────────────────────────────────────────────
@@ -348,6 +345,10 @@ export function GalleryPage() {
       try {
         const config = await PhotosApi.getConfig();
         dispatch(applyConfig(config));
+        if (window.location.pathname === '/' && !window.location.search && !window.location.hash) {
+          window.location.replace(workspacePath('/', config.preferredWorkspace ?? 'finished'));
+          return;
+        }
         if (config.standalone && config.needsLibrary) setSetDirOpen(true);
         dispatch(applyServerAirport(config.defaultAirport));
       } catch {
@@ -357,7 +358,8 @@ export function GalleryPage() {
       const wanted = decodeViewerPath(window.location.pathname);
       if (wanted) {
         const visible = filterPhotos(list, searchTerm, cullFilter);
-        if (visible.some((photo) => subpath(photo) === wanted)) setViewerSp(wanted);
+        if (workspaceMode === 'culling' && list.some((photo) => subpath(photo) === wanted)) setCullSp(wanted);
+        else if (visible.some((photo) => subpath(photo) === wanted)) setViewerSp(wanted);
       }
       const wantedCull = decodeCullPath(window.location.pathname);
       if (wantedCull && list.some((photo) => subpath(photo) === wantedCull)) {
@@ -379,8 +381,9 @@ export function GalleryPage() {
 
   useEffect(() => {
     const onPopState = () => {
-      setViewerSp(decodeViewerPath(window.location.pathname));
-      setCullSp(decodeCullPath(window.location.pathname));
+      const viewer = decodeViewerPath(window.location.pathname);
+      setViewerSp(workspaceMode === 'culling' ? null : viewer);
+      setCullSp(decodeCullPath(window.location.pathname) ?? (workspaceMode === 'culling' ? viewer : null));
       // 页面级的浏览器前进/后退会换上下文，别把上一张照片的弹窗留在新页面上
       setFileOp(null);
       setExifSrc(null);
@@ -474,17 +477,19 @@ export function GalleryPage() {
       writeSetParam(params, 'closed', closed);
     }
 
-    const nextPath =
+    const nextPath = workspacePath(
       pageKind === 'photo' && viewerPhoto
         ? `/view/${encodePath(subpath(viewerPhoto))}`
         : pageKind === 'cull' && cullPagePhoto
           ? `/cull/${encodePath(subpath(cullPagePhoto))}`
-          : '/';
+          : '/',
+    );
     if (url.pathname !== nextPath) url.pathname = nextPath;
 
     const nextUrl = `${url.pathname}${params.toString() ? `?${params.toString()}` : ''}${url.hash}`;
     const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     if (nextUrl !== currentUrl) window.history.replaceState(window.history.state, '', nextUrl);
+    rememberWorkspaceLocation();
   }, [
     routeReady,
     currentSort,
@@ -736,7 +741,7 @@ export function GalleryPage() {
     }
 
     const items: ContextMenuItem[] = [];
-    if (!bulk) {
+    if (!bulk && workspaceMode === 'culling') {
       items.push({ kind: 'cull', label: '筛图此文件夹' });
     }
     if (bulk && selected.length === 2) {
@@ -879,7 +884,6 @@ export function GalleryPage() {
       onNavigate={navigatePhoto}
       onOpenFileOp={(kind, src) => setFileOp({ kind, src })}
       onOpenExifEdit={setExifSrc}
-      onOpenCull={openCullFromPhoto}
     />
   );
 
@@ -936,7 +940,7 @@ export function GalleryPage() {
               onCardClick={stableCardClick}
               onToggleCheck={stableToggleCheck}
               onContextMenu={stableContextMenu}
-              onOpenCullFolder={stableOpenCullFolder}
+              onOpenCullFolder={workspaceMode === 'culling' ? stableOpenCullFolder : undefined}
             />
           ))}
         </div>

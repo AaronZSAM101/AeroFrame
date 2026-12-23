@@ -399,3 +399,10 @@
   #vcull-scope{display:none}
   .v-film-item{width:60px;height:40px}
 }
+
+@media(max-width:560px){
+  .header-main .workspace-switch{margin-right:auto}
+  .header-main .header-actions{margin-left:0;flex:1 1 100%;justify-content:flex-end}
+  .workspace-switch .ant-segmented-item-label{padding:0 7px;font-size:11px}
+  #v-toolbar-meta .workspace-switch{max-width:190px}
+}

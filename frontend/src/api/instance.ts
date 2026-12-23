@@ -8,6 +8,7 @@ declare module 'axios' {
 }
 
 let desktopToken: string | null = null;
+export function getDesktopToken() { return desktopToken; }
 export function setDesktopToken(token: string | null) { desktopToken = token; }
 
 const request = axios.create({

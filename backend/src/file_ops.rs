@@ -712,6 +712,7 @@ pub async fn stage_op(state: web::Data<AppState>, body: web::Bytes) -> HttpRespo
         exif,
     };
 
+    let _library = state.photos_dir.read().await;
     let mut staged_ops = state.staged_ops.write().await;
     dedupe_staged_ops(&mut staged_ops);
     if let Some(existing) = staged_ops
@@ -1058,6 +1059,7 @@ pub(crate) mod tests {
         use tokio::sync::RwLock;
 
         AppState {
+            workspace: "finished",
             photos_dir: Arc::new(RwLock::new(photos_dir.to_path_buf())),
             read_only: false,
             thumb_cache: Arc::new(RwLock::new(HashMap::new())),

@@ -157,6 +157,8 @@ pub struct SimilarScanJob {
 /// 应用状态
 #[derive(Clone)]
 pub struct AppState {
+    /// Independent workspace owning this library and its pending operations.
+    pub workspace: &'static str,
     pub photos_dir: Arc<RwLock<PathBuf>>,
     /// 公网分享/反代认证场景下的只读保护开关
     pub read_only: bool,

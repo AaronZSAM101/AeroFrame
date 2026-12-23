@@ -130,6 +130,7 @@ pub async fn update_cull(
 
     // Hold the library stable while resolving the photo and committing its tags.
     let photos_dir = state.photos_dir.read().await;
+    let _files = state.trash_lock.lock().await;
     if let Err(error) = paths::resolve_user_file(&photos_dir, &req.src).await {
         return crate::handlers::path_error_response(error);
     }

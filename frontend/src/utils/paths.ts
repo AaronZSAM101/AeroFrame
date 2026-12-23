@@ -1,3 +1,4 @@
+import { stripWorkspace, workspacePrefix } from './workspace';
 import type { Photo } from '../types';
 
 export function subpath(p: Pick<Photo, 'folder' | 'filename'>): string {
@@ -9,6 +10,7 @@ export function encodePath(p: string): string {
 }
 
 function decodePagePath(pathname: string, prefix: string): string | null {
+  pathname = stripWorkspace(pathname);
   if (!pathname.startsWith(prefix)) return null;
   try {
     return decodeURIComponent(pathname.slice(prefix.length));
@@ -32,15 +34,15 @@ export function photoVersion(p: Pick<Photo, 'mtime' | 'size'>): string {
 }
 
 export function thumbUrl(p: Photo): string {
-  return `/thumb/${encodePath(subpath(p))}?v=${photoVersion(p)}`;
+  return `${workspacePrefix}/thumb/${encodePath(subpath(p))}?v=${photoVersion(p)}`;
 }
 
 export function previewUrl(p: Photo): string {
-  return `/preview/${encodePath(subpath(p))}?v=${photoVersion(p)}`;
+  return `${workspacePrefix}/preview/${encodePath(subpath(p))}?v=${photoVersion(p)}`;
 }
 
 export function photoUrl(p: Photo): string {
-  return `/photos/${encodePath(subpath(p))}?v=${photoVersion(p)}`;
+  return `${workspacePrefix}/photos/${encodePath(subpath(p))}?v=${photoVersion(p)}`;
 }
 
 export function splitSubpath(sp: string): { folder: string; name: string } {
@@ -57,7 +59,7 @@ export function joinSubpath(folder: string, name: string): string {
 const RAW_EXTENSIONS = new Set(['3fr', 'arw', 'cr2', 'cr3', 'dng', 'iiq', 'kdc', 'mrw', 'nef', 'nrw', 'orf', 'pef', 'raf', 'raw', 'rw2', 'sr2', 'srf', 'x3f']);
 
 export function fullSizeUrl(photo: Photo): string {
-  return `/full/${encodePath(subpath(photo))}?v=${photoVersion(photo)}`;
+  return `${workspacePrefix}/full/${encodePath(subpath(photo))}?v=${photoVersion(photo)}`;
 }
 
 export function isRawPhoto(photo: Photo): boolean {

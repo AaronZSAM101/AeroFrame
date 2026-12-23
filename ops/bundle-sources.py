@@ -23,7 +23,7 @@ source = next((p for p in candidates if hashlib.sha256(p.read_bytes()).hexdigest
 if source is None:
     raise SystemExit('matching rawler source crate missing; run cargo fetch --locked in backend first')
 shutil.copy2(source, output / filename)
-files = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], cwd=root).split(b'\0')
+files = subprocess.check_output(['git', 'ls-files', '-z', '--cached'], cwd=root).split(b'\0')
 with tarfile.open(output / 'AeroFrame-source.tar.gz', 'w:gz') as archive:
     for file in files:
         if file:

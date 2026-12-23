@@ -296,3 +296,7 @@ body{
 .card-context-item.danger{color:var(--danger)}
 .card-context-item.danger:hover{background:var(--danger-soft);color:var(--danger-hover)}
 .card-context-sep{height:1px;background:var(--border2);margin:4px 6px}
+
+.workspace-switch{flex-shrink:0}
+.workspace-switch .ant-segmented-item-label{padding:0 10px;white-space:nowrap}
+#v-toolbar-meta .workspace-switch{margin-right:4px}

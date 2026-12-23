@@ -25,9 +25,12 @@ const wait = async (check, label, timeout = 15000) => {
   }
   throw new Error(`Timed out: ${label}`);
 };
-async function start(readOnly = false) {
+async function start(readOnly = false, options = {}) {
+  const environment = { ...globalThis.process.env, PHOTOS_DIR: path.join(scratch, 'photos'), AEROFRAME_DATA_DIR: path.join(scratch, readOnly ? 'ro' : 'rw'), PHOTO_VIEWER_CACHE_DIR: path.join(scratch, 'cache'), PORT: '0', READ_ONLY: String(readOnly), RUST_LOG: 'photo_viewer=info' };
+  if (options.savedCulling) delete environment.CULLING_PHOTOS_DIR;
+  else environment.CULLING_PHOTOS_DIR = path.join(scratch, 'culling-photos');
   const process = spawn(binary, ['--no-browser'], {
-    env: { ...globalThis.process.env, PHOTOS_DIR: path.join(scratch, 'photos'), AEROFRAME_DATA_DIR: path.join(scratch, readOnly ? 'ro' : 'rw'), PHOTO_VIEWER_CACHE_DIR: path.join(scratch, 'cache'), PORT: '0', READ_ONLY: String(readOnly), RUST_LOG: 'photo_viewer=info' },
+    env: environment,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   processes.push(process);
@@ -41,7 +44,7 @@ async function start(readOnly = false) {
   const base = log.match(/AeroFrame: (http:\/\/127\.0\.0\.1:\d+)/)[1];
   const config = await (await fetch(`${base}/api/config`)).json();
   assert.equal(config.standalone, true, 'build with --features standalone');
-  const api = (route, data) => fetch(`${base}${route}`, data ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AeroFrame-Token': config.desktopToken }, body: JSON.stringify(data) } : undefined);
+  const api = (route, data, workspace = 'culling') => fetch(`${base}/${workspace}${route}`, data ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AeroFrame-Token': config.desktopToken }, body: JSON.stringify(data) } : undefined);
   return { base, api, process };
 }
 function jpegDimensions(bytes) {
@@ -68,29 +71,56 @@ try {
     return canvas.toDataURL().split(',')[1];
   });
   for (const name of ['Burst A/a.png', 'Burst A/b.png', 'Burst A/c.png', 'Burst B/d.png', 'Fallback/bad.CR3']) {
-    const file = path.join(scratch, 'photos', name); await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, Buffer.from(png, 'base64'));
+    const file = path.join(scratch, 'culling-photos', name); await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, Buffer.from(png, 'base64'));
   }
   let samples = [];
   if (process.env.RAW_SAMPLES_DIR) {
     samples = JSON.parse(await fs.readFile(path.join(process.env.RAW_SAMPLES_DIR, 'manifest.json'), 'utf8'));
-    await fs.mkdir(path.join(scratch, 'photos/RAW'), { recursive: true });
-    for (const sample of samples) await fs.copyFile(path.join(process.env.RAW_SAMPLES_DIR, sample.file), path.join(scratch, 'photos/RAW', sample.file));
+    await fs.mkdir(path.join(scratch, 'culling-photos/RAW'), { recursive: true });
+    for (const sample of samples) await fs.copyFile(path.join(process.env.RAW_SAMPLES_DIR, sample.file), path.join(scratch, 'culling-photos/RAW', sample.file));
   }
+  await fs.mkdir(path.join(scratch, 'photos/Finished'), { recursive: true });
+  await fs.writeFile(path.join(scratch, 'photos/Finished/final.png'), Buffer.from(png, 'base64'));
   const app = await start();
+  const cullBase = `${app.base}/culling`;
+  const finishedBase = `${app.base}/finished`;
+  await page.goto(`${finishedBase}/`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.card[data-sp="Finished/final.png"]');
+  await page.waitForSelector('#loading:not(.show)');
+  await page.click('.card .card-name');
+  await page.waitForSelector('#viewer.show #v-rename-btn');
+  assert.match(new URL(page.url()).pathname, /^\/finished\/view\//);
+  assert.equal(await page.$('#vfilmstrip'), null);
+  report('finished mode preserves the photo viewer and original tools');
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
+    page.$eval('.workspace-switch', (switcher) => [...switcher.querySelectorAll('.ant-segmented-item')].find((item) => item.textContent === '筛图模式').click()),
+  ]);
+  await page.waitForSelector('.card[data-sp="Burst A/a.png"]');
+  assert.ok(new URL(page.url()).pathname.startsWith('/culling/'));
+  const finishedPage = await browser.newPage();
+  finishedPage.on('pageerror', (error) => errors.push(error.message));
+  await finishedPage.goto(`${finishedBase}/`, { waitUntil: 'domcontentloaded' });
+  await finishedPage.waitForSelector('.card[data-sp="Finished/final.png"]');
+  assert.equal((await (await app.api('/api/photos', null, 'finished')).json()).length, 1);
+  assert.equal((await app.api('/api/stage', { kind: 'delete', src: 'Finished/final.png' }, 'finished')).status, 201);
+  assert.equal((await (await app.api('/api/stage/list')).json()).length, 0);
+  report('top-left switch opens an independent library and pending queue');
+  await page.bringToFront();
   const photos = async () => (await app.api('/api/photos?sort=name-asc')).json();
   const tag = async (name) => (await photos()).find((p) => `${p.folder}/${p.filename}` === name);
-  await page.goto(`${app.base}/?view=folder&q=a.png`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${cullBase}/?view=folder&q=a.png`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.card[data-sp="Burst A/a.png"]');
   await page.waitForSelector('#loading:not(.show)');
   await page.click('.card[data-sp="Burst A/a.png"] .card-name');
-  await page.waitForSelector('#viewer.show #v-cull-btn');
-  assert.match(new URL(page.url()).pathname, /^\/view\//);
-  report('gallery card opens independent photo page');
-  await page.click('#v-cull-btn');
+  await page.waitForSelector('#viewer.cull');
+  assert.match(new URL(page.url()).pathname, /^\/culling\/cull\//);
+  report('culling mode opens the folder workflow directly from a card');
   await page.waitForSelector('#viewer.cull #vfilmstrip');
   assert.equal(await page.$$eval('.v-film-item', (nodes) => nodes.length), 3);
-  assert.equal(await page.$('#v-rename-btn'), null);
-  report('culling uses the complete current folder and hides management tools');
+  assert.ok(await page.$('#v-rename-btn'));
+  assert.ok(await page.$('#v-equalize'));
+  report('culling uses the complete folder and reuses the original viewing tools');
   await page.keyboard.press('5'); await page.keyboard.press('q');
   await wait(async () => { const photo = await tag('Burst A/a.png'); return photo.rating === 5 && photo.keep; }, 'rating persisted');
   await page.reload({ waitUntil: 'domcontentloaded' });
@@ -110,25 +140,28 @@ try {
   assert.equal((await photos()).filter((p) => p.folder === 'Burst A').length, 3);
   report('cleanup requires confirmation and stages only unkept photos');
   await app.api('/api/stage/clear', {});
-  await page.goto(`${app.base}/cull/Burst%20A/a.png?view=folder&cull=keep`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${cullBase}/cull/Burst%20A/a.png?view=folder&cull=keep`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#viewer.cull');
   await page.keyboard.press('Escape');
-  await page.waitForFunction(() => location.pathname === '/');
+  await page.waitForFunction(() => location.pathname === '/culling/');
   assert.equal(new URL(page.url()).searchParams.get('cull'), 'keep');
   await wait(async () => await page.$$eval('.card', (nodes) => nodes.length) === 1, 'gallery keep filter');
   report('return to gallery restores the keep filter');
-  await page.goto(`${app.base}/view/Burst%20A/a.png`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#v-cull-btn'); await page.waitForSelector('#loading:not(.show)'); await page.click('#v-cull-btn');
+  await page.goto(`${cullBase}/?view=folder`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.card[data-sp="Burst A/a.png"]');
+  await page.waitForSelector('#loading:not(.show)');
+  await page.click('.card[data-sp="Burst A/a.png"] .card-name');
   await page.waitForSelector('#viewer.cull'); await page.goBack();
-  await page.waitForFunction(() => location.pathname.startsWith('/view/'));
-  await page.goForward(); await page.waitForFunction(() => location.pathname.startsWith('/cull/'));
-  report('browser back and forward restore photo and culling pages');
+  await page.waitForFunction(() => location.pathname === '/culling/');
+  await page.goForward(); await page.waitForFunction(() => location.pathname.startsWith('/culling/cull/'));
+  report('browser back and forward restore the culling gallery and viewer');
   const ro = await start(true);
-  await page.goto(`${ro.base}/cull/Burst%20A/a.png`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${ro.base}/culling/cull/Burst%20A/a.png`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#vcull-keep:disabled');
   assert.equal((await ro.api('/api/cull', { src: 'Burst A/a.png', rating: 1 })).status, 403);
+  assert.equal((await ro.api('/api/admin/workspace', { workspace: 'finished' })).status, 403);
   report('readonly culling disables controls and rejects writes');
-  await page.goto(`${app.base}/cull/Fallback/bad.CR3`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${cullBase}/cull/Fallback/bad.CR3`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#v-zoom-sel');
   await page.select('#v-zoom-sel', 'actual');
   await page.waitForSelector('#v-raw-status.raw-error', { timeout: 100000 });
@@ -137,11 +170,11 @@ try {
   if (samples.length && process.platform !== 'win32') {
     const sample = samples[0];
     const cancellationFile = `cancelled.${sample.file.split('.').pop()}`;
-    await fs.copyFile(path.join(process.env.RAW_SAMPLES_DIR, sample.file), path.join(scratch, 'photos/RAW', cancellationFile));
+    await fs.copyFile(path.join(process.env.RAW_SAMPLES_DIR, sample.file), path.join(scratch, 'culling-photos/RAW', cancellationFile));
     const workers = async () => (await promisify(execFile)('ps', ['-Ao', 'args='])).stdout.split('\n').filter((line) => line.includes('--decode-raw-worker') && line.includes(cancellationFile));
     const id = crypto.randomUUID();
     const controller = new AbortController();
-    const request = fetch(`${app.base}/full/RAW/${cancellationFile}?request_id=${id}`, { signal: controller.signal }).then((r) => r.arrayBuffer()).catch(() => null);
+    const request = fetch(`${cullBase}/full/RAW/${cancellationFile}?request_id=${id}`, { signal: controller.signal }).then((r) => r.arrayBuffer()).catch(() => null);
     await wait(async () => (await workers()).length > 0, 'RAW worker started');
     controller.abort(); await request;
     assert.equal((await app.api('/api/raw/cancel', { id })).status, 200);
@@ -161,15 +194,62 @@ try {
   }
   if (samples.length) {
     const sample = samples.find((s) => s.id === 2415) || samples[0];
-    await page.goto(`${app.base}/cull/RAW/${encodeURIComponent(sample.file)}`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${cullBase}/cull/RAW/${encodeURIComponent(sample.file)}`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#v-zoom-sel'); await page.select('#v-zoom-sel', 'actual');
     await page.waitForFunction(() => document.querySelector('#v-raw-status')?.textContent === '全尺寸 RAW', { timeout: 100000 });
     await page.waitForFunction(() => document.querySelector('#v-img')?.naturalWidth > 2400);
     report('100% viewer switches from embedded preview to full-resolution RAW');
+    if (process.platform !== 'win32') {
+      const source = samples[0];
+      const name = `mode-switch.${source.file.split('.').pop()}`;
+      await fs.copyFile(path.join(process.env.RAW_SAMPLES_DIR, source.file), path.join(scratch, 'culling-photos/RAW', name));
+      const workers = async () => (await promisify(execFile)('ps', ['-Ao', 'args='])).stdout.split('\n').filter((line) => line.includes('--decode-raw-worker') && line.includes(name));
+      await page.goto(`${cullBase}/cull/RAW/${name}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#v-zoom-sel'); await page.select('#v-zoom-sel', 'actual');
+      await wait(async () => (await workers()).length > 0, 'RAW worker before mode switch');
+      await Promise.all([
+        page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
+        page.$eval('.workspace-switch', (switcher) => [...switcher.querySelectorAll('.ant-segmented-item')].find((item) => item.textContent === '成片模式').click()),
+      ]);
+      await wait(async () => (await workers()).length === 0, 'workspace switch cancels RAW worker', 10000);
+      report('switching workspaces cancels the active RAW worker');
+    }
+
   }
   assert.equal((await app.api('/full/Burst%20A/a.png')).status, 415);
   assert.equal((await app.api('/full/missing.CR3')).status, 404);
   assert.equal((await app.api('/full/.photo_viewer/cull_tags.json')).status, 400);
+  const other = path.join(scratch, 'new-culling');
+  await fs.mkdir(other); await fs.writeFile(path.join(other, 'new.png'), Buffer.from(png, 'base64'));
+  await page.goto(`${cullBase}/?view=folder`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.card'); await page.waitForSelector('#loading:not(.show)');
+  await fs.mkdir(path.join(root, 'verify/out'), { recursive: true });
+  await page.screenshot({ path: path.join(root, 'verify/out/culling-modes-desktop.png') });
+  await page.setViewport({ width: 390, height: 844 });
+  await page.screenshot({ path: path.join(root, 'verify/out/culling-modes-mobile.png') });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.setViewport({ width: 1500, height: 1000 });
+  await page.$eval('button[title="设置筛图目录"]', (button) => button.click());
+  await page.waitForSelector('.ant-modal input');
+  await page.waitForFunction((old) => document.querySelector('.ant-modal input')?.value === old, {}, path.join(scratch, 'culling-photos'));
+  await page.$eval('.ant-modal input', (input) => input.select()); await page.keyboard.type(other);
+  await page.$eval('.ant-modal .ant-btn-primary', (button) => button.click());
+  await page.waitForSelector('.card[data-sp="new.png"]');
+  report('directory dialog configures the active workspace and the mobile header fits');
+  assert.deepEqual((await photos()).map((p) => p.filename), ['new.png']);
+  assert.equal((await (await app.api('/api/stage/list', null, 'finished')).json()).length, 1);
+  assert.equal((await app.api('/api/admin/set_photos_dir', { path: other }, 'finished')).status, 409);
+  await finishedPage.bringToFront();
+  await finishedPage.reload({ waitUntil: 'domcontentloaded' });
+  await finishedPage.waitForSelector('.card[data-sp="Finished/final.png"]');
+  assert.ok(new URL(finishedPage.url()).pathname.startsWith('/finished/'));
+  await app.api('/api/stage/clear', {}, 'finished');
+  assert.equal((await app.api('/api/admin/set_photos_dir', { path: path.join(scratch, 'photos') }, 'finished')).status, 200);
+  assert.equal(JSON.parse(await fs.readFile(path.join(scratch, 'rw/library.json'), 'utf8')), path.join(scratch, 'photos'));
+  assert.equal(JSON.parse(await fs.readFile(path.join(scratch, 'rw/culling-library.json'), 'utf8')), other);
+  const restarted = await start(false, { savedCulling: true });
+  assert.equal((await (await restarted.api('/api/config')).json()).photosDir, other);
+  report('workspace directories persist separately and another window remains unchanged');
   assert.deepEqual(errors, []);
   report('full-size path validation and no frontend runtime errors');
   console.log(`${passed} passed`);

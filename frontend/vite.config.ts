@@ -9,6 +9,7 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5173,
     proxy: {
+      ...Object.fromEntries(['finished', 'culling'].flatMap((mode) => ['api', 'photos', 'preview', 'thumb', 'full'].map((route) => [`/${mode}/${route}`, { target: backendTarget, changeOrigin: true }]))),
       '/api': { target: backendTarget, changeOrigin: true },
       '/photos': { target: backendTarget, changeOrigin: true },
       '/full': { target: backendTarget, changeOrigin: true },

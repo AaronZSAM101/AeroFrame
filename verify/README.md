@@ -32,7 +32,7 @@ LIB=/path/to/Aviation ./verify/suite.sh           # 换真实图库路径
 ./verify/suite.sh --local-culling
 ```
 
-`AEROFRAME_BINARY` 可指定待测单文件程序，`CHROME_PATH` 指定本机 Chrome。脚本创建独立临时图库，验证页面历史、评分持久化、未保留清理、只读模式及 RAW 失败回退；结束后清理实例和临时文件。
+`AEROFRAME_BINARY` 可指定待测单文件程序，`CHROME_PATH` 指定本机 Chrome。脚本创建独立临时图库，验证双模式切换、独立目录和待处理队列、目录弹窗与持久化、页面历史、评分持久化、未保留清理、只读模式及 RAW 失败回退；结束后清理实例和临时文件。
 
 设置 `RAW_SAMPLES_DIR` 可附加真实 RAW 全尺寸测试。可显式下载 `raw-samples.json` 中约 260 MB 的 CC0 样本（来自 raw.pixls.us），每份文件均校验 SHA256：
 

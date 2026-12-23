@@ -130,8 +130,6 @@ async fn flush_caches_on_shutdown(
     meta_cache: Arc<RwLock<HashMap<String, photo_viewer::models::CachedMeta>>>,
     exif_overrides: Arc<RwLock<HashMap<String, photo_viewer::models::ExifData>>>,
 ) {
-    wait_for_shutdown_signal().await;
-
     // 退出时按当前照片目录推导路径：运行中换过库也不会把缓存写回旧目录
     let current = photos_dir.read().await.clone();
     let cache_path = cache_paths::meta_cache(&current);
@@ -183,6 +181,8 @@ fn load_tls_config(cert_path: &str, key_path: &str) -> Result<rustls::ServerConf
 fn photos_dir_from_env() -> PathBuf {
     if let Ok(p) = std::env::var("PHOTOS_DIR") {
         PathBuf::from(p)
+    } else if let Some(path) = photo_viewer::desktop::saved_library_for("finished") {
+        path
     } else if let Some(p) = option_env!("DEFAULT_PHOTOS_DIR") {
         PathBuf::from(p)
     } else {
@@ -190,88 +190,14 @@ fn photos_dir_from_env() -> PathBuf {
     }
 }
 
-#[actix_web::main]
-async fn main() {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--decode-raw-worker")) {
-        let result = std::env::args_os()
-            .nth(2)
-            .ok_or_else(|| "RAW path required".to_string())
-            .and_then(|path| photo_viewer::full_size::run_worker(std::path::Path::new(&path)));
-        if let Err(error) = result {
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
-        return;
+async fn initialize_workspace(
+    photos_dir: PathBuf,
+    read_only: bool,
+    workspace: &'static str,
+) -> AppState {
+    if photos_dir == photo_viewer::desktop::empty_library(workspace) {
+        let _ = std::fs::create_dir_all(&photos_dir);
     }
-    // ops/backup-state.sh 用它算出缓存目录，避免脚本自己复刻一遍命名规则
-    if std::env::args().nth(1).as_deref() == Some("--print-state-dir") {
-        println!(
-            "{}",
-            cache_paths::state_dir(&photos_dir_from_env()).display()
-        );
-        return;
-    }
-
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "photo_viewer=info".into()),
-        )
-        .init();
-
-    photo_viewer::desktop::prepare().expect("Failed to initialize AeroFrame settings");
-    let photos_dir = photos_dir_from_env();
-    let port = std::env::var("PORT").unwrap_or_else(|_| {
-        if photo_viewer::desktop::ENABLED {
-            "0"
-        } else {
-            "3000"
-        }
-        .to_string()
-    });
-    let host = if photo_viewer::desktop::ENABLED {
-        "127.0.0.1".to_string()
-    } else {
-        std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string())
-    };
-    let addr = format!("{}:{}", host, port);
-    let tls_config_paths = match (
-        std::env::var("HTTPS_CERT_PATH").ok(),
-        std::env::var("HTTPS_KEY_PATH").ok(),
-    ) {
-        (Some(cert_path), Some(key_path)) => Some((cert_path, key_path)),
-        (None, None) => None,
-        _ => panic!("HTTPS_CERT_PATH and HTTPS_KEY_PATH must be set together"),
-    };
-    let use_https = tls_config_paths.is_some();
-    let read_only = env_flag("READ_ONLY");
-
-    let frontend_dir = handlers::resolve_frontend_dir();
-
-    if !photos_dir.exists() {
-        eprintln!(
-            "⚠  Photos directory does not exist: {}",
-            photos_dir.display()
-        );
-        eprintln!("   Mount your photo folder with -v /your/photos:/photos");
-    }
-    if !photo_viewer::desktop::ENABLED && !frontend_dir.join("index.html").exists() {
-        tracing::warn!(
-            "Frontend build not found in {} (set FRONTEND_DIR or build frontend/)",
-            frontend_dir.display()
-        );
-    }
-
-    tracing::info!("📷  Photo Viewer {}", env!("PHOTO_VIEWER_VERSION"));
-    tracing::info!("    Photos → {}", photos_dir.display());
-    tracing::info!("    Frontend → {}", frontend_dir.display());
-    tracing::info!(
-        "    Listening on {}://{}",
-        if use_https { "https" } else { "http" },
-        addr
-    );
-    tracing::info!("    Read-only mode → {}", read_only);
-
     let state_dir = cache_paths::state_dir(&photos_dir);
     match std::fs::create_dir_all(&state_dir) {
         Ok(_) => tracing::info!("    State/缓存 → {}", state_dir.display()),
@@ -283,6 +209,7 @@ async fn main() {
     }
 
     let state = AppState {
+        workspace,
         photos_dir: Arc::new(RwLock::new(photos_dir.clone())),
         read_only,
         thumb_cache: Arc::new(RwLock::new(HashMap::new())),
@@ -550,13 +477,191 @@ async fn main() {
         });
     }
 
+    state
+}
+
+fn configure_workspace_routes(cfg: &mut web::ServiceConfig) {
+    cfg.service(web::resource("/").route(web::get().to(handlers::serve_frontend)))
+        .service(web::resource("/view").route(web::get().to(handlers::serve_frontend)))
+        .service(web::resource("/view/{path:.*}").route(web::get().to(handlers::serve_frontend)))
+        .service(web::resource("/assets/{path:.*}").route(web::get().to(handlers::serve_asset)))
+        .service(
+            web::resource("/api/admin/pick_folder").route(web::post().to(handlers::pick_folder)),
+        )
+        .service(
+            web::resource("/api/admin/workspace")
+                .route(web::post().to(handlers::remember_workspace)),
+        )
+        .service(web::resource("/api/config").route(web::get().to(handlers::app_config)))
+        .service(
+            web::resource("/api/cache/refresh").route(web::post().to(handlers::refresh_caches)),
+        )
+        .service(web::resource("/api/photos").route(web::get().to(handlers::list_photos)))
+        .service(web::resource("/api/scan/status").route(web::get().to(handlers::scan_status)))
+        .service(web::resource("/api/folders").route(web::get().to(handlers::list_folders)))
+        .service(
+            web::resource("/api/raw/cancel")
+                .route(web::post().to(photo_viewer::full_size::cancel_raw)),
+        )
+        .service(web::resource("/api/cull").route(web::post().to(culling::update_cull)))
+        .service(web::resource("/photos/{subpath:.*}").route(web::get().to(handlers::serve_photo)))
+        .service(
+            web::resource("/full/{subpath:.*}")
+                .route(web::get().to(photo_viewer::full_size::serve_full_size)),
+        )
+        .service(
+            web::resource("/preview/{subpath:.*}").route(web::get().to(handlers::serve_preview)),
+        )
+        .service(web::resource("/thumb/{subpath:.*}").route(web::get().to(handlers::serve_thumb)))
+        .service(web::resource("/api/stage").route(web::post().to(file_ops::stage_op)))
+        .service(web::resource("/api/stage/list").route(web::get().to(file_ops::list_stage)))
+        .service(web::resource("/api/stage/clear").route(web::post().to(file_ops::clear_stage)))
+        .service(web::resource("/api/stage/apply").route(web::post().to(file_ops::apply_stage)))
+        .service(
+            web::resource("/api/stage/remove/{id}").route(web::post().to(file_ops::remove_staged)),
+        )
+        .service(web::resource("/api/trash/list").route(web::get().to(file_ops::list_trash)))
+        .service(web::resource("/api/hash/{subpath:.*}").route(web::get().to(hash::hash_file)))
+        .service(web::resource("/api/compare").route(web::get().to(hash::compare_photos)))
+        .service(web::resource("/api/similar").route(web::get().to(hash::find_similar_photos)))
+        .service(
+            web::resource("/api/similar/jobs").route(web::post().to(hash::start_similar_scan_job)),
+        )
+        .service(
+            web::resource("/api/similar/jobs/{id}")
+                .route(web::get().to(hash::get_similar_scan_job)),
+        )
+        .service(
+            web::resource("/api/exif/lens/{subpath:.*}")
+                .route(web::get().to(handlers::lens_model_for_photo)),
+        )
+        .service(web::resource("/api/exif/update").route(web::post().to(exif_edit::update_exif)))
+        .service(web::resource("/api/reg/ocr").route(web::post().to(handlers::ocr_photo_reg)))
+        .service(
+            web::resource("/api/spots")
+                .route(web::get().to(spots::list_spots))
+                .route(web::post().to(spots::save_spot)),
+        )
+        .service(web::resource("/api/spots/delete").route(web::post().to(spots::delete_spot)))
+        .service(web::resource("/api/spot/apply").route(web::post().to(spots::apply_spot)))
+        .service(web::resource("/api/livery/feed").route(web::get().to(livery::feed)))
+        .service(
+            web::resource("/api/livery/watch")
+                .route(web::get().to(livery::list_watchlist))
+                .route(web::post().to(livery::add_watch)),
+        )
+        .service(
+            web::resource("/api/livery/watch/delete").route(web::post().to(livery::remove_watch)),
+        )
+        .service(
+            web::resource("/api/admin/allow_set_dir")
+                .route(web::get().to(handlers::allow_runtime_dir_change)),
+        )
+        .service(
+            web::resource("/api/admin/set_photos_dir")
+                .route(web::post().to(handlers::set_photos_dir)),
+        )
+        .default_service(web::route().to(handlers::serve_spa));
+}
+
+#[actix_web::main]
+async fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--decode-raw-worker")) {
+        let result = std::env::args_os()
+            .nth(2)
+            .ok_or_else(|| "RAW path required".to_string())
+            .and_then(|path| photo_viewer::full_size::run_worker(std::path::Path::new(&path)));
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    // ops/backup-state.sh 用它算出缓存目录，避免脚本自己复刻一遍命名规则
+    if std::env::args().nth(1).as_deref() == Some("--print-state-dir") {
+        println!(
+            "{}",
+            cache_paths::state_dir(&photos_dir_from_env()).display()
+        );
+        return;
+    }
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "photo_viewer=info".into()),
+        )
+        .init();
+
+    photo_viewer::desktop::prepare().expect("Failed to initialize AeroFrame settings");
+    let photos_dir = photos_dir_from_env();
+    let port = std::env::var("PORT").unwrap_or_else(|_| {
+        if photo_viewer::desktop::ENABLED {
+            "0"
+        } else {
+            "3000"
+        }
+        .to_string()
+    });
+    let host = if photo_viewer::desktop::ENABLED {
+        "127.0.0.1".to_string()
+    } else {
+        std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string())
+    };
+    let addr = format!("{}:{}", host, port);
+    let tls_config_paths = match (
+        std::env::var("HTTPS_CERT_PATH").ok(),
+        std::env::var("HTTPS_KEY_PATH").ok(),
+    ) {
+        (Some(cert_path), Some(key_path)) => Some((cert_path, key_path)),
+        (None, None) => None,
+        _ => panic!("HTTPS_CERT_PATH and HTTPS_KEY_PATH must be set together"),
+    };
+    let use_https = tls_config_paths.is_some();
+    let read_only = env_flag("READ_ONLY");
+
+    let frontend_dir = handlers::resolve_frontend_dir();
+
+    if !photos_dir.exists() {
+        eprintln!(
+            "⚠  Photos directory does not exist: {}",
+            photos_dir.display()
+        );
+        eprintln!("   Mount your photo folder with -v /your/photos:/photos");
+    }
+    if !photo_viewer::desktop::ENABLED && !frontend_dir.join("index.html").exists() {
+        tracing::warn!(
+            "Frontend build not found in {} (set FRONTEND_DIR or build frontend/)",
+            frontend_dir.display()
+        );
+    }
+
+    tracing::info!("📷  Photo Viewer {}", env!("PHOTO_VIEWER_VERSION"));
+    tracing::info!("    Photos → {}", photos_dir.display());
+    tracing::info!("    Frontend → {}", frontend_dir.display());
+    tracing::info!(
+        "    Listening on {}://{}",
+        if use_https { "https" } else { "http" },
+        addr
+    );
+    tracing::info!("    Read-only mode → {}", read_only);
+
+    let state = initialize_workspace(photos_dir, read_only, "finished").await;
+    let culling_dir = std::env::var_os("CULLING_PHOTOS_DIR")
+        .map(PathBuf::from)
+        .or_else(|| photo_viewer::desktop::saved_library_for("culling"))
+        .unwrap_or_else(|| photo_viewer::desktop::empty_library("culling"));
+    tracing::info!("    Culling photos → {}", culling_dir.display());
+    let culling_state = initialize_workspace(culling_dir, read_only, "culling").await;
     let state_data = web::Data::new(state.clone());
+    let culling_data = web::Data::new(culling_state.clone());
     let frontend_data = web::Data::new(handlers::FrontendConfig {
         dir: frontend_dir.clone(),
     });
 
     let app_factory = {
         let state_data = state_data.clone();
+        let culling_data = culling_data.clone();
         let frontend_data = frontend_data.clone();
         move || {
             App::new()
@@ -578,119 +683,17 @@ async fn main() {
                 .wrap(Compress::default())
                 .app_data(state_data.clone())
                 .app_data(frontend_data.clone())
-                .service(web::resource("/").route(web::get().to(handlers::serve_frontend)))
-                .service(web::resource("/view").route(web::get().to(handlers::serve_frontend)))
                 .service(
-                    web::resource("/view/{path:.*}").route(web::get().to(handlers::serve_frontend)),
+                    web::scope("/finished")
+                        .app_data(state_data.clone())
+                        .configure(configure_workspace_routes),
                 )
                 .service(
-                    web::resource("/assets/{path:.*}").route(web::get().to(handlers::serve_asset)),
+                    web::scope("/culling")
+                        .app_data(culling_data.clone())
+                        .configure(configure_workspace_routes),
                 )
-                .service(
-                    web::resource("/api/admin/pick_folder")
-                        .route(web::post().to(handlers::pick_folder)),
-                )
-                .service(web::resource("/api/config").route(web::get().to(handlers::app_config)))
-                .service(
-                    web::resource("/api/cache/refresh")
-                        .route(web::post().to(handlers::refresh_caches)),
-                )
-                .service(web::resource("/api/photos").route(web::get().to(handlers::list_photos)))
-                .service(
-                    web::resource("/api/scan/status").route(web::get().to(handlers::scan_status)),
-                )
-                .service(web::resource("/api/folders").route(web::get().to(handlers::list_folders)))
-                .service(
-                    web::resource("/api/raw/cancel")
-                        .route(web::post().to(photo_viewer::full_size::cancel_raw)),
-                )
-                .service(web::resource("/api/cull").route(web::post().to(culling::update_cull)))
-                .service(
-                    web::resource("/photos/{subpath:.*}")
-                        .route(web::get().to(handlers::serve_photo)),
-                )
-                .service(
-                    web::resource("/full/{subpath:.*}")
-                        .route(web::get().to(photo_viewer::full_size::serve_full_size)),
-                )
-                .service(
-                    web::resource("/preview/{subpath:.*}")
-                        .route(web::get().to(handlers::serve_preview)),
-                )
-                .service(
-                    web::resource("/thumb/{subpath:.*}")
-                        .route(web::get().to(handlers::serve_thumb)),
-                )
-                .service(web::resource("/api/stage").route(web::post().to(file_ops::stage_op)))
-                .service(
-                    web::resource("/api/stage/list").route(web::get().to(file_ops::list_stage)),
-                )
-                .service(
-                    web::resource("/api/stage/clear").route(web::post().to(file_ops::clear_stage)),
-                )
-                .service(
-                    web::resource("/api/stage/apply").route(web::post().to(file_ops::apply_stage)),
-                )
-                .service(
-                    web::resource("/api/stage/remove/{id}")
-                        .route(web::post().to(file_ops::remove_staged)),
-                )
-                .service(
-                    web::resource("/api/trash/list").route(web::get().to(file_ops::list_trash)),
-                )
-                .service(
-                    web::resource("/api/hash/{subpath:.*}").route(web::get().to(hash::hash_file)),
-                )
-                .service(web::resource("/api/compare").route(web::get().to(hash::compare_photos)))
-                .service(
-                    web::resource("/api/similar").route(web::get().to(hash::find_similar_photos)),
-                )
-                .service(
-                    web::resource("/api/similar/jobs")
-                        .route(web::post().to(hash::start_similar_scan_job)),
-                )
-                .service(
-                    web::resource("/api/similar/jobs/{id}")
-                        .route(web::get().to(hash::get_similar_scan_job)),
-                )
-                .service(
-                    web::resource("/api/exif/lens/{subpath:.*}")
-                        .route(web::get().to(handlers::lens_model_for_photo)),
-                )
-                .service(
-                    web::resource("/api/exif/update").route(web::post().to(exif_edit::update_exif)),
-                )
-                .service(
-                    web::resource("/api/reg/ocr").route(web::post().to(handlers::ocr_photo_reg)),
-                )
-                .service(
-                    web::resource("/api/spots")
-                        .route(web::get().to(spots::list_spots))
-                        .route(web::post().to(spots::save_spot)),
-                )
-                .service(
-                    web::resource("/api/spots/delete").route(web::post().to(spots::delete_spot)),
-                )
-                .service(web::resource("/api/spot/apply").route(web::post().to(spots::apply_spot)))
-                .service(web::resource("/api/livery/feed").route(web::get().to(livery::feed)))
-                .service(
-                    web::resource("/api/livery/watch")
-                        .route(web::get().to(livery::list_watchlist))
-                        .route(web::post().to(livery::add_watch)),
-                )
-                .service(
-                    web::resource("/api/livery/watch/delete")
-                        .route(web::post().to(livery::remove_watch)),
-                )
-                .service(
-                    web::resource("/api/admin/allow_set_dir")
-                        .route(web::get().to(handlers::allow_runtime_dir_change)),
-                )
-                .service(
-                    web::resource("/api/admin/set_photos_dir")
-                        .route(web::post().to(handlers::set_photos_dir)),
-                )
-                .default_service(web::route().to(handlers::serve_spa))
+                .configure(configure_workspace_routes)
         }
     };
 
@@ -724,25 +727,89 @@ async fn main() {
     let handle = server.handle();
 
     // 优雅退出时执行最后一次落盘
-    let shutdown_photos_dir = state.photos_dir.clone();
-    let shutdown_meta_cache = state.meta_cache.clone();
-    let shutdown_exif_overrides = state.exif_overrides.clone();
+    let shutdown_states = [state, culling_state];
     actix_web::rt::spawn(async move {
-        // 只读实例同样要响应退出信号，但不做缓存落盘
-        if read_only {
-            wait_for_shutdown_signal().await;
-        } else {
-            flush_caches_on_shutdown(
-                shutdown_photos_dir,
-                shutdown_meta_cache,
-                shutdown_exif_overrides,
-            )
-            .await;
+        wait_for_shutdown_signal().await;
+        if !read_only {
+            for state in shutdown_states {
+                flush_caches_on_shutdown(state.photos_dir, state.meta_cache, state.exif_overrides)
+                    .await;
+            }
         }
         handle.stop(true).await;
     });
 
     if let Err(e) = server.await {
         tracing::error!("Server error: {}", e);
+    }
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+    use actix_web::{http::StatusCode, test};
+
+    #[actix_web::test]
+    async fn workspace_routes_isolate_libraries_and_pending_operations() {
+        let root =
+            std::env::temp_dir().join(format!("aeroframe-workspaces-{}", uuid::Uuid::new_v4()));
+        let finished_dir = root.join("finished");
+        let culling_dir = root.join("culling");
+        std::fs::create_dir_all(&finished_dir).unwrap();
+        std::fs::create_dir_all(&culling_dir).unwrap();
+        std::fs::write(finished_dir.join("final.jpg"), b"photo").unwrap();
+        std::fs::write(culling_dir.join("raw.CR3"), b"photo").unwrap();
+        let finished = web::Data::new(initialize_workspace(finished_dir, false, "finished").await);
+        let culling = web::Data::new(initialize_workspace(culling_dir, false, "culling").await);
+        let app = test::init_service(
+            App::new()
+                .app_data(finished.clone())
+                .app_data(web::Data::new(handlers::FrontendConfig {
+                    dir: handlers::resolve_frontend_dir(),
+                }))
+                .service(
+                    web::scope("/finished")
+                        .app_data(finished.clone())
+                        .configure(configure_workspace_routes),
+                )
+                .service(
+                    web::scope("/culling")
+                        .app_data(culling.clone())
+                        .configure(configure_workspace_routes),
+                )
+                .configure(configure_workspace_routes),
+        )
+        .await;
+        for (workspace, expected) in [("finished", "final.jpg"), ("culling", "raw.CR3")] {
+            let response: Vec<serde_json::Value> = test::call_and_read_body_json(
+                &app,
+                test::TestRequest::get()
+                    .uri(&format!("/{workspace}/api/photos"))
+                    .to_request(),
+            )
+            .await;
+            assert_eq!(response.len(), 1);
+            assert_eq!(response[0]["filename"], expected);
+        }
+        let response = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .uri("/culling/api/stage")
+                .set_json(serde_json::json!({"kind":"delete", "src":"raw.CR3"}))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(finished.staged_ops.read().await.len(), 0);
+        assert_eq!(culling.staged_ops.read().await.len(), 1);
+        let response = test::call_service(
+            &app,
+            test::TestRequest::get()
+                .uri("/culling/api/missing")
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

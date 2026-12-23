@@ -7,6 +7,7 @@ import {
 } from 'react';
 import { App as AntdApp, Modal } from 'antd';
 import { useFullSizeSource } from '../../hooks/useFullSizeSource';
+import { WorkspaceSwitch } from '../WorkspaceSwitch';
 import { CullingApi } from '../../api/culling';
 import { PhotosApi } from '../../api/photos';
 import { SpotsApi } from '../../api/spots';
@@ -54,7 +55,6 @@ interface ViewerProps {
   onNavigate: (index: number) => void;
   onOpenFileOp: (kind: OpKind, src: string) => void;
   onOpenExifEdit: (src: string) => void;
-  onOpenCull?: () => void;
   cleanupCount?: number;
   onCleanupUnkept?: () => void;
 }
@@ -84,7 +84,6 @@ export function Viewer({
   onNavigate,
   onOpenFileOp,
   onOpenExifEdit,
-  onOpenCull,
   cleanupCount = 0,
   onCleanupUnkept,
 }: ViewerProps) {
@@ -773,7 +772,7 @@ export function Viewer({
     }
     switch (event.key.toLowerCase()) {
       case 'e':
-        if (!cullMode) handleToggleEqualize();
+        handleToggleEqualize();
         break;
       case 'g':
         toggleGrid();
@@ -848,6 +847,7 @@ export function Viewer({
                 >
                   ←
                 </button>
+                <WorkspaceSwitch />
                 <span id="v-name">
                   {currentPhoto.folder
                     ? `${currentPhoto.folder} / ${currentPhoto.filename}`
@@ -859,7 +859,6 @@ export function Viewer({
                 <span id="v-counter">{counter}</span>
               </div>
               <div id="v-toolbar-tools">
-                {!cullMode && (
                   <button
                     id="v-equalize"
                     data-short="E"
@@ -869,7 +868,6 @@ export function Viewer({
                   >
                     检查污点
                   </button>
-                )}
                 <button
                   id="v-gridbtn"
                   data-short="G"
@@ -937,20 +935,8 @@ export function Viewer({
                 >
                   EXIF
                 </button>
-                {!cullMode && onOpenCull && (
-                  <button
-                    id="v-cull-btn"
-                    data-short="筛"
-                    title="筛图当前文件夹"
-                    onClick={onOpenCull}
-                  >
-                    筛图
-                  </button>
-                )}
                 {!readOnly && (
                   <>
-                    {!cullMode && (
-                      <>
                         <button
                           id="v-exif-edit-btn"
                           data-short="编"
@@ -985,8 +971,6 @@ export function Viewer({
                         >
                           复制
                         </button>
-                      </>
-                    )}
                     <button
                       id="v-delete-btn"
                       data-short="删"

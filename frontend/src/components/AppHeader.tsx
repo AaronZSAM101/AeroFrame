@@ -9,6 +9,8 @@ import {
   setTimeScale,
 } from '../store/appSlice';
 import type { BaseView, CullFilter, SortKey, ThemeMode, TimeScale } from '../types';
+import { workspaceMode, workspaceLabel } from '../utils/workspace';
+import { WorkspaceSwitch } from './WorkspaceSwitch';
 import { AppBrand } from './AppBrand';
 
 const SORT_OPTIONS = [
@@ -153,6 +155,7 @@ export function AppHeader({
     <header className="app-header">
       <div className="header-main">
         <div className="brand"><AppBrand /></div>
+        <WorkspaceSwitch />
         <Input
           size="small"
           allowClear
@@ -164,7 +167,7 @@ export function AppHeader({
         />
         <div className="header-actions">
           <Button size="small" onClick={onReload}>↺ 刷新</Button>
-          {!readOnly && <Button size="small" title="切换照片目录" onClick={onOpenSetDir}>⚙ 目录</Button>}
+          {!readOnly && <Button size="small" title={`设置${workspaceLabel}目录`} onClick={onOpenSetDir}>⚙ 目录</Button>}
           <Button
             size="small"
             onClick={() => dispatch(cycleThemeMode())}
@@ -198,12 +201,14 @@ export function AppHeader({
               value={currentSort} options={SORT_OPTIONS}
               onChange={(value: SortKey) => { dispatch(setSort(value)); onSortChange(value); }} />
           </label>
+          {workspaceMode === 'culling' && (
           <label className="toolbar-filter">
             <span className="lbl">筛图</span>
             <Select size="small" className="toolbar-select" title="筛图筛选" aria-label="筛图筛选"
               value={cullFilter} options={CULL_OPTIONS}
               onChange={(value: CullFilter) => dispatch(setCullFilter(value))} />
           </label>
+          )}
           <Button size="small" className="toolbar-collapse" disabled={collapseDisabled} onClick={onToggleCollapse}>
             {collapseAll ? '展开全部' : '折叠全部'}
           </Button>

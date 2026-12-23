@@ -267,7 +267,11 @@ async fn serve_root_file(frontend: &FrontendConfig, rel: &str) -> Option<HttpRes
 
 /// 未匹配路径：客户端路由回退到 index.html，接口/资源路径返回 404。
 pub async fn serve_spa(req: HttpRequest, frontend: web::Data<FrontendConfig>) -> HttpResponse {
-    let path = req.path();
+    let path = req
+        .path()
+        .strip_prefix("/culling")
+        .or_else(|| req.path().strip_prefix("/finished"))
+        .unwrap_or(req.path());
     if path.starts_with("/api/")
         || path.starts_with("/photos/")
         || path.starts_with("/full/")
@@ -314,10 +318,14 @@ pub async fn app_config(state: web::Data<AppState>, req: HttpRequest) -> HttpRes
         .filter(|v| !v.is_empty())
         .map(|v| v.to_string());
 
+    let photos_dir = state.photos_dir.read().await.clone();
     HttpResponse::Ok().json(serde_json::json!({
+        "workspace": state.workspace,
+        "photosDir": photos_dir,
+        "preferredWorkspace": crate::desktop::saved_workspace(),
         "readOnly": state.read_only,
         "standalone": crate::desktop::ENABLED,
-        "needsLibrary": crate::desktop::ENABLED && *state.photos_dir.read().await == crate::desktop::data_dir().join("empty-library"),
+        "needsLibrary": photos_dir == crate::desktop::empty_library(state.workspace),
         "desktopToken": if crate::desktop::ENABLED { Some(crate::desktop::token()) } else { None },
         "version": env!("PHOTO_VIEWER_VERSION"),
         "versionSource": env!("PHOTO_VIEWER_VERSION_SOURCE"),
@@ -1126,6 +1134,27 @@ pub async fn serve_preview(subpath: web::Path<String>, state: web::Data<AppState
         .body(result.0)
 }
 
+/// Save the preferred workspace used when opening the application root.
+pub async fn remember_workspace(
+    state: web::Data<AppState>,
+    body: web::Json<serde_json::Value>,
+) -> HttpResponse {
+    if state.read_only {
+        return HttpResponse::Forbidden().finish();
+    }
+    let Some(workspace @ ("finished" | "culling")) =
+        body.get("workspace").and_then(|value| value.as_str())
+    else {
+        return HttpResponse::BadRequest().body("workspace must be finished or culling");
+    };
+    match crate::desktop::remember_workspace(workspace) {
+        Ok(()) => HttpResponse::Ok().finish(),
+        Err(error) => {
+            HttpResponse::InternalServerError().body(format!("failed to save workspace: {error}"))
+        }
+    }
+}
+
 /// 管理接口：检查是否允许运行时切换照片目录（由环境变量控制）
 pub async fn allow_runtime_dir_change(state: web::Data<AppState>) -> HttpResponse {
     let allowed = !state.read_only
@@ -1162,6 +1191,8 @@ pub async fn set_photos_dir(
         _ => return HttpResponse::BadRequest().body("path not a directory"),
     }
 
+    // Keep queue validation and directory publication in the same library transaction.
+    let mut library_guard = state.photos_dir.write().await;
     // 待处理操作都是相对路径，换库后会把它们作用到另一个库上：要求先处理干净
     if !state.staged_ops.read().await.is_empty() {
         return HttpResponse::Conflict().body(
@@ -1170,7 +1201,10 @@ pub async fn set_photos_dir(
     }
 
     // Publish the new library after all its state has been loaded.
-    let mut library_guard = state.photos_dir.write().await;
+    if let Err(error) = crate::desktop::remember_for(state.workspace, &p) {
+        return HttpResponse::InternalServerError()
+            .body(format!("failed to save workspace directory: {error}"));
+    }
     *library_guard = p.clone();
     state.dir_generation.fetch_add(1, Ordering::SeqCst);
     state.meta_cache.write().await.clear();
@@ -1221,11 +1255,6 @@ pub async fn set_photos_dir(
         *g = watched;
     }
 
-    if crate::desktop::ENABLED {
-        if let Err(error) = crate::desktop::remember(&p) {
-            tracing::warn!("Failed to remember library: {error}");
-        }
-    }
     drop(library_guard);
     HttpResponse::Ok().json(serde_json::json!({"ok": true, "path": path}))
 }

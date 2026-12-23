@@ -26,7 +26,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
           <div className="shortcut-list">
             <div className="shortcut-row">
               <div className="shortcut-keys"><Kbd>点击</Kbd></div>
-              <div className="shortcut-desc">打开单张查看页</div>
+              <div className="shortcut-desc">按当前模式打开单张页或筛图页</div>
             </div>
             <div className="shortcut-row">
               <div className="shortcut-keys"><Kbd>点击</Kbd> <Kbd>复选框</Kbd></div>
@@ -53,7 +53,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
         </section>
 
         <section className="shortcut-group">
-          <h3 className="shortcut-group-title">单张查看页</h3>
+          <h3 className="shortcut-group-title">查看工具</h3>
           <div className="shortcut-list">
             <div className="shortcut-row">
               <div className="shortcut-keys"><Kbd>Esc</Kbd></div>

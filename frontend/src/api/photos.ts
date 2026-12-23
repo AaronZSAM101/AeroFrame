@@ -1,4 +1,5 @@
-import request, { setDesktopToken } from './instance';
+import { CONFIG } from '../config';
+import request, { getDesktopToken, setDesktopToken } from './instance';
 import { encodePath } from '../utils/paths';
 import type { AppConfig, Photo, SortKey } from '../types';
 
@@ -34,7 +35,13 @@ export const PhotosApi = {
     };
   },
 
-  cancelFullSize: async (id: string) => request.post('/raw/cancel', { id }, { _skipGlobalError: true }),
+  rememberWorkspace: async (workspace: 'finished' | 'culling') => request.post('/admin/workspace', { workspace }, { _skipGlobalError: true }),
+
+  cancelFullSize: async (id: string) => fetch(`${CONFIG.BACKEND_URL}/raw/cancel`, {
+    method: 'POST', keepalive: true,
+    headers: { 'Content-Type': 'application/json', ...(getDesktopToken() ? { 'X-AeroFrame-Token': getDesktopToken()! } : {}) },
+    body: JSON.stringify({ id }),
+  }),
 
   getFolders: async () => (await request.get<string[]>('/folders')).data,
 

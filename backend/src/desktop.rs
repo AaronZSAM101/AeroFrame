@@ -32,23 +32,64 @@ pub fn token() -> &'static str {
     TOKEN.get_or_init(|| uuid::Uuid::new_v4().to_string())
 }
 
-pub fn remember(path: &Path) -> std::io::Result<()> {
+fn persist_setting(name: &str, value: &impl serde::Serialize) -> std::io::Result<()> {
     let dir = data_dir();
     std::fs::create_dir_all(&dir)?;
-    let bytes = serde_json::to_vec(&path).map_err(std::io::Error::other)?;
-    let tmp = dir.join(format!("library-{}.tmp", uuid::Uuid::new_v4()));
+    let bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
+    let tmp = dir.join(format!("setting-{}.tmp", uuid::Uuid::new_v4()));
     std::fs::write(&tmp, bytes)?;
-    let result = std::fs::rename(&tmp, dir.join("library.json"));
+    let result = std::fs::rename(&tmp, dir.join(name));
     if result.is_err() {
         let _ = std::fs::remove_file(tmp);
     }
     result
 }
 
+fn library_setting(workspace: &str) -> &'static str {
+    if workspace == "culling" {
+        "culling-library.json"
+    } else {
+        "library.json"
+    }
+}
+
+pub fn remember(path: &Path) -> std::io::Result<()> {
+    remember_for("finished", path)
+}
+pub fn remember_for(workspace: &str, path: &Path) -> std::io::Result<()> {
+    persist_setting(library_setting(workspace), &path)
+}
+
 pub fn saved_library() -> Option<PathBuf> {
+    saved_library_for("finished")
+}
+pub fn saved_library_for(workspace: &str) -> Option<PathBuf> {
     let path: PathBuf =
-        serde_json::from_slice(&std::fs::read(data_dir().join("library.json")).ok()?).ok()?;
+        serde_json::from_slice(&std::fs::read(data_dir().join(library_setting(workspace))).ok()?)
+            .ok()?;
     path.is_dir().then_some(path)
+}
+
+pub fn empty_library(workspace: &str) -> PathBuf {
+    data_dir().join(if workspace == "culling" {
+        "empty-culling-library"
+    } else {
+        "empty-library"
+    })
+}
+
+pub fn remember_workspace(workspace: &str) -> std::io::Result<()> {
+    persist_setting("workspace.json", &workspace)
+}
+pub fn saved_workspace() -> &'static str {
+    let saved = std::fs::read(data_dir().join("workspace.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok());
+    if saved.as_deref() == Some("culling") {
+        "culling"
+    } else {
+        "finished"
+    }
 }
 
 pub fn pick_folder() -> Result<Option<PathBuf>, String> {

@@ -79,6 +79,9 @@ export interface BrowsePreferences {
 }
 
 export interface AppConfig {
+  workspace?: 'finished' | 'culling';
+  preferredWorkspace?: 'finished' | 'culling';
+  photosDir?: string;
   standalone?: boolean;
   needsLibrary?: boolean;
   desktopToken?: string | null;

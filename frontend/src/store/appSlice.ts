@@ -1,3 +1,4 @@
+import { workspaceMode } from '../utils/workspace';
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import { BROWSE_PREF_STORAGE_KEY, THEME_STORAGE_KEY } from '../config';
 import type {
@@ -128,7 +129,7 @@ function readInitialBrowse(): BrowsePreferences & {
     timeScale: isTimeScale(scale) ? scale : prefs.timeScale,
     zoomMode: prefs.zoomMode,
     searchTerm: params.get('q')?.trim() || '',
-    cullFilter: isCullFilter(params.get('cull')) ? (params.get('cull') as CullFilter) : 'all',
+    cullFilter: workspaceMode === 'culling' && isCullFilter(params.get('cull')) ? (params.get('cull') as CullFilter) : 'all',
     collapseAll: params.get('collapse') === '1' || params.get('collapse') === 'true',
     collapsedSections: params.getAll('closed').filter(Boolean),
     expandedSections: params.getAll('open').filter(Boolean),

@@ -1,3 +1,4 @@
+import { workspacePrefix } from '../../utils/workspace';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Modal, Select } from 'antd';
 import { CompareApi } from '../../api/compare';
@@ -77,7 +78,7 @@ function photoForPath(photos: Photo[], path: string): Photo | null {
 
 function imageUrlForPath(photos: Photo[], path: string): string {
   const photo = photoForPath(photos, path);
-  return photo ? previewUrl(photo) : `/thumb/${encodePath(path)}`;
+  return photo ? previewUrl(photo) : `${workspacePrefix}/thumb/${encodePath(path)}`;
 }
 
 function ComparePhoto({ photos, path }: { photos: Photo[]; path: string }) {
