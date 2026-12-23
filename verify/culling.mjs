@@ -210,6 +210,7 @@ try {
     const streamedName = `viewer-stream.${sample.file.split('.').pop()}`;
     await fs.copyFile(path.join(process.env.RAW_SAMPLES_DIR, sample.file), path.join(scratch, 'culling-photos/RAW', streamedName));
     await page.goto(`${cullBase}/cull/RAW/${encodeURIComponent(streamedName)}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#loading:not(.show)');
     await page.waitForSelector('#v-zoom-sel'); await page.select('#v-zoom-sel', 'actual');
     await page.waitForFunction(() => document.querySelector('#v-raw-status')?.textContent === '全尺寸 RAW', { timeout: 100000 });
     await page.waitForFunction(() => document.querySelector('#v-img')?.naturalWidth > 2400);
@@ -217,6 +218,7 @@ try {
     const withCamera = samples.find((s) => s.id === 898);
     if (withCamera) {
       await page.goto(`${cullBase}/cull/RAW/${encodeURIComponent(withCamera.file)}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#loading:not(.show)');
       await page.waitForSelector('#v-zoom-sel');
       await page.select('#v-zoom-sel', 'actual');
       const waitSource = (label) => page.waitForFunction((text) =>
@@ -237,6 +239,7 @@ try {
       await fs.copyFile(path.join(process.env.RAW_SAMPLES_DIR, source.file), path.join(scratch, 'culling-photos/RAW', name));
       const workers = async () => (await promisify(execFile)('ps', ['-Ao', 'args='])).stdout.split('\n').filter((line) => line.includes('--decode-raw-worker') && line.includes(name));
       await page.goto(`${cullBase}/cull/RAW/${name}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#loading:not(.show)');
       await page.waitForSelector('#v-zoom-sel'); await page.select('#v-zoom-sel', 'actual');
       await wait(async () => (await workers()).length > 0, 'RAW worker before mode switch');
       await Promise.all([
