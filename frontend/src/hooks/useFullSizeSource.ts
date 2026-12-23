@@ -53,7 +53,8 @@ export function useFullSizeSource(
       try {
         const response = await fetch(`${url}&request_id=${id}`, { signal: controller.signal });
         if (!response.ok || response.status === 204) throw new Error(`RAW ${response.status}`);
-        blob = await response.blob();
+        // 无 Content-Length 的流式响应直接 blob() 在 Chrome 中可能报 ERR_FAILED；先读完字节再构造 Blob。
+        blob = new Blob([await response.arrayBuffer()], { type: 'image/jpeg' });
       } finally { pending.delete(id); }
       // Decode before switching the visible source, including streamed worker failures.
       const result = { url: URL.createObjectURL(blob), size: blob.size, camera };

@@ -207,11 +207,13 @@ try {
   }
   if (samples.length) {
     const sample = samples.find((s) => s.id === 2415) || samples[0];
-    await page.goto(`${cullBase}/cull/RAW/${encodeURIComponent(sample.file)}`, { waitUntil: 'domcontentloaded' });
+    const streamedName = `viewer-stream.${sample.file.split('.').pop()}`;
+    await fs.copyFile(path.join(process.env.RAW_SAMPLES_DIR, sample.file), path.join(scratch, 'culling-photos/RAW', streamedName));
+    await page.goto(`${cullBase}/cull/RAW/${encodeURIComponent(streamedName)}`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#v-zoom-sel'); await page.select('#v-zoom-sel', 'actual');
     await page.waitForFunction(() => document.querySelector('#v-raw-status')?.textContent === '全尺寸 RAW', { timeout: 100000 });
     await page.waitForFunction(() => document.querySelector('#v-img')?.naturalWidth > 2400);
-    report('100% viewer switches from embedded preview to full-resolution RAW');
+    report('100% viewer switches from embedded preview to an uncached full-resolution RAW stream');
     const withCamera = samples.find((s) => s.id === 898);
     if (withCamera) {
       await page.goto(`${cullBase}/cull/RAW/${encodeURIComponent(withCamera.file)}`, { waitUntil: 'domcontentloaded' });
