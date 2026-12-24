@@ -3,7 +3,7 @@ import type { CullTag } from '../types';
 
 export type CullPatch = Partial<CullTag>;
 
-// 评分/保留的按键可能连续触发。同一张照片的写入按顺序串行，
+// 评分按键可能连续触发。同一张照片的写入按顺序串行，
 // 避免先发后到的请求把最后一次操作覆盖掉。
 const queues = new Map<string, Promise<CullTag>>();
 

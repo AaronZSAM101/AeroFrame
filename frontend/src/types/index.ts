@@ -33,6 +33,7 @@ export interface Photo {
   size: number;
   mtime: number;
   exif: ExifData;
+  metadata_pending?: boolean;
   date_sort_key: number;
   // 机号：后端从文件名读出，文件名读不出时才回落到机身文字识别的结果
   regs?: string[];
@@ -58,8 +59,6 @@ export interface Spot {
 export type SortKey = 'date-asc' | 'date-desc' | 'name-asc' | 'name-desc' | 'size-desc';
 export type CullFilter =
   | 'all'
-  | 'keep'
-  | 'unkeep'
   | 'unrated'
   | 'stars1'
   | 'stars2'

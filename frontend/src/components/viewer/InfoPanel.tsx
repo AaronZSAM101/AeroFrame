@@ -340,7 +340,7 @@ export function InfoPanel({
               )}
           </div>
         ))}
-        {!hasExif && <div className="no-exif-note">此文件不含 EXIF 数据</div>}
+        {!hasExif && <div className="no-exif-note">{photo.metadata_pending ? '正在读取 EXIF…' : '未读取到 EXIF 数据'}</div>}
       </div>
     </>
   );

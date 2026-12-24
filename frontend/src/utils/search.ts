@@ -24,10 +24,6 @@ export function photoMatchesTerm(photo: Photo, term: string): boolean {
 export function photoMatchesCullFilter(photo: Photo, filter: CullFilter): boolean {
   const rating = photo.rating ?? 0;
   switch (filter) {
-    case 'keep':
-      return photo.keep === true;
-    case 'unkeep':
-      return photo.keep !== true;
     case 'unrated':
       return rating === 0;
     case 'stars1':

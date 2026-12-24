@@ -1,8 +1,10 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { App as AntdApp, Modal } from 'antd';
@@ -56,8 +58,7 @@ interface ViewerProps {
   onNavigate: (index: number) => void;
   onOpenFileOp: (kind: OpKind, src: string) => void;
   onOpenExifEdit: (src: string) => void;
-  cleanupCount?: number;
-  onCleanupUnkept?: () => void;
+  onOpenStaged?: () => void;
 }
 
 function emptyMapState(sp: string): GpsMapState {
@@ -85,8 +86,7 @@ export function Viewer({
   onNavigate,
   onOpenFileOp,
   onOpenExifEdit,
-  cleanupCount = 0,
-  onCleanupUnkept,
+  onOpenStaged,
 }: ViewerProps) {
   const dispatch = useAppDispatch();
   const { message } = AntdApp.useApp();
@@ -119,10 +119,26 @@ export function Viewer({
   const togglesRef = useRef({ rgbOn: false, histOn: false });
   const currentSpRef = useRef(currentSp);
   const prefetchedRef = useRef<Set<string>>(new Set());
-  const filmstripRef = useRef<HTMLDivElement | null>(null);
   const cullSeqRef = useRef<Map<string, number>>(new Map());
   const cullConfirmedRef = useRef<Map<string, CullTag>>(new Map());
+  const deleteBusy = useRef(false);
+  const [filmHeight, setFilmHeight] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem('aeroframe.filmHeight'));
+      if (saved >= 40 && saved <= 180) return saved;
+    } catch { /* Storage is optional. */ }
+    return 84;
+  });
+  const resizeStart = useRef<{ y: number; height: number } | null>(null);
+  const updateHeight = (value: number) => {
+    const height = Math.round(Math.max(40, Math.min(180, window.innerHeight * 0.3, value)));
+    setFilmHeight(height);
+    try { localStorage.setItem('aeroframe.filmHeight', String(height)); } catch { /* Session only. */ }
+  };
   const panRef = useRef<{
+    pointerId: number;
+    photo: string | null;
+    moved: boolean;
     startX: number;
     startY: number;
     scrollLeft: number;
@@ -392,15 +408,6 @@ export function Viewer({
   }, [open, currentSp]);
 
   useEffect(() => {
-    if (!open || !cullMode) return;
-    const frame = requestAnimationFrame(() => {
-      const active = filmstripRef.current?.querySelector<HTMLElement>('.v-film-item.active');
-      active?.scrollIntoView({ block: 'nearest', inline: 'center' });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [open, cullMode, currentSp, index, photos]);
-
-  useEffect(() => {
     if (!open) return;
     const stage = stageRef.current;
     if (!stage) return;
@@ -429,9 +436,12 @@ export function Viewer({
       }
       adjustVinfoHeight();
     };
+    const observer = new ResizeObserver(onResize);
+    if (stageRef.current) observer.observe(stageRef.current);
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
     return () => {
+      observer.disconnect();
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
     };
@@ -665,33 +675,27 @@ export function Viewer({
     dispatch(setZoomMode(mode));
   };
 
-  const handleToggleDelete = async () => {
-    if (readOnly) {
-      message.warning('当前为只读模式，管理操作已禁用');
-      return;
-    }
-    if (!currentSp) return;
-    if (staged.deletes.has(currentSp)) {
-      try {
-        const list = await StageApi.list();
-        const op = list.find((item) => item.kind === 'delete' && item.src === currentSp);
-        if (op) await StageApi.remove(op.id);
-      } catch (error) {
-        message.error(`取消删除失败: ${errorText(error)}`);
-        return;
-      }
-    } else {
-      try {
-        await StageApi.stage({ kind: 'delete', src: currentSp });
-      } catch (error) {
-        message.error(`加入删除列表失败: ${errorText(error)}`);
-        return;
-      }
-    }
+  const handleToggleDelete = async (advance = false) => {
+    if (readOnly || !currentSp || deleteBusy.current) return;
+    deleteBusy.current = true;
+    const undo = staged.deletes.has(currentSp);
     try {
-      dispatch(setStagedOps(await StageApi.list()));
-    } catch {
-      // 列表刷新失败时保持当前分批状态
+      if (undo) {
+        const op = (await StageApi.list()).find(item => item.kind === 'delete' && item.src === currentSp);
+        if (op) await StageApi.remove(op.id);
+      } else {
+        await StageApi.stage({ kind: 'delete', src: currentSp });
+      }
+      const list = await StageApi.list();
+      dispatch(setStagedOps(list));
+      if (advance && !undo && currentSpRef.current === currentSp &&
+          list.some(item => item.kind === 'delete' && item.src === currentSp)) {
+        nextPhotoRef.current?.();
+      }
+    } catch (error) {
+      message.error(`更新待删除列表失败：${errorText(error)}`);
+    } finally {
+      deleteBusy.current = false;
     }
   };
 
@@ -714,7 +718,7 @@ export function Viewer({
     }
     const seq = (cullSeqRef.current.get(sp) ?? 0) + 1;
     cullSeqRef.current.set(sp, seq);
-    CullingApi.update(sp, next)
+    CullingApi.update(sp, patch)
       .then((tag) => {
         cullConfirmedRef.current.set(sp, { rating: tag.rating, keep: tag.keep });
       })
@@ -733,10 +737,6 @@ export function Viewer({
     handleCullChange({ rating });
   };
 
-  const handleToggleKeep = () => {
-    handleCullChange({ keep: !(currentPhoto?.keep === true) });
-  };
-
   const handleCycleZoom = () => {
     const next: ZoomMode = zoomModeRef.current === 'actual' ? 'fit' : 'actual';
     applyZoom({ mode: next, preserveCenter: true });
@@ -749,23 +749,34 @@ export function Viewer({
     if (next !== index) onNavigate(next);
   };
 
+  const nextPhotoRef = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    nextPhotoRef.current = () => go(1);
+    return () => { nextPhotoRef.current = null; };
+  });
+
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !event.isPrimary) return;
     const target = event.target as HTMLElement;
     if (target.closest('button,select,input,textarea,a')) return;
     panRef.current = {
+      pointerId: event.pointerId,
+      photo: target.closest('#v-content') ? currentSp : null,
+      moved: false,
       startX: event.clientX,
       startY: event.clientY,
       scrollLeft: event.currentTarget.scrollLeft,
       scrollTop: event.currentTarget.scrollTop,
     };
-    event.currentTarget.classList.add('is-panning');
     event.currentTarget.setPointerCapture?.(event.pointerId);
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const pan = panRef.current;
-    if (!pan) return;
+    if (!pan || pan.pointerId !== event.pointerId) return;
+    if (!pan.moved && Math.hypot(event.clientX - pan.startX, event.clientY - pan.startY) < 5) return;
+    pan.moved = true;
+    event.currentTarget.classList.add('is-panning');
     event.preventDefault();
     event.currentTarget.scrollLeft = pan.scrollLeft - (event.clientX - pan.startX);
     event.currentTarget.scrollTop = pan.scrollTop - (event.clientY - pan.startY);
@@ -773,17 +784,26 @@ export function Viewer({
   };
 
   const endPan = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!panRef.current) return;
+    const pan = panRef.current;
+    if (!pan || pan.pointerId !== event.pointerId) return;
     panRef.current = null;
     event.currentTarget.classList.remove('is-panning');
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    if (event.type !== 'pointerup' || pan.moved || !pan.photo || pan.photo !== currentSp ||
+        Math.hypot(event.clientX - pan.startX, event.clientY - pan.startY) >= 5) return;
+    const rect = contentRef.current?.getBoundingClientRect();
+    if (!rect?.width || !rect.height) return;
+    if (zoomModeRef.current !== 'actual') {
+      center.current = { x: (pan.startX - rect.left) / rect.width, y: (pan.startY - rect.top) / rect.height };
+    }
+    handleCycleZoom();
   };
 
   const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
   keyHandlerRef.current = (event: KeyboardEvent) => {
     const active = document.activeElement as HTMLElement | null;
     const tag = active?.tagName;
-    const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    const inField = active?.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
     if (inField && event.key !== 'Escape') return;
     if (event.key === 'Escape') {
       onClose();
@@ -797,23 +817,17 @@ export function Viewer({
       go(1);
       return;
     }
-    if (cullMode && (event.key === ' ' || event.code === 'Space')) {
-      event.preventDefault();
-      if (!event.repeat) handleToggleKeep();
-      return;
-    }
     if (cullMode && /^[0-5]$/.test(event.key)) {
       event.preventDefault();
       if (!event.repeat) handleSetRating(Number(event.key));
       return;
     }
-    if (cullMode && event.key.toLowerCase() === 'q') {
+    if (event.key === 'Backspace' || event.key === 'Delete' || event.key.toLowerCase() === 'd') {
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       event.preventDefault();
-      if (!event.repeat) handleToggleKeep();
-      return;
-    }
-    if (event.key === 'Delete') {
-      void handleToggleDelete();
+      if (!event.repeat && !readOnly && !document.querySelector('.ant-modal-confirm')) {
+        void handleToggleDelete(event.key === 'Backspace');
+      }
       return;
     }
     switch (event.key.toLowerCase()) {
@@ -835,9 +849,6 @@ export function Viewer({
       case 'i':
         toggleInfo();
         break;
-      case 'd':
-        void handleToggleDelete();
-        break;
       case 'z':
         handleCycleZoom();
         break;
@@ -847,12 +858,12 @@ export function Viewer({
   };
 
   useEffect(() => {
-    const blocked = keysDisabled || mapSettingsOpen || largeMapOpen;
+    const blocked = keysDisabled || spotOpen || mapSettingsOpen || largeMapOpen;
     if (!open || blocked) return;
     const listener = (event: KeyboardEvent) => keyHandlerRef.current(event);
     window.addEventListener('keydown', listener);
     return () => window.removeEventListener('keydown', listener);
-  }, [open, keysDisabled, mapSettingsOpen, largeMapOpen]);
+  }, [open, keysDisabled, spotOpen, mapSettingsOpen, largeMapOpen]);
 
   const chartCount = (rgbOn ? 1 : 0) + (histOn ? 1 : 0);
   const stageClasses = [
@@ -1021,7 +1032,7 @@ export function Viewer({
                     <button
                       id="v-delete-btn"
                       data-short="删"
-                      title="删除 (D / Delete)"
+                      title={`${isStaged ? '取消删除' : '删除'} (Backspace / Delete / D)`}
                       className={isStaged ? 'staged' : undefined}
                       onClick={() => void handleToggleDelete()}
                     >
@@ -1042,11 +1053,12 @@ export function Viewer({
                 onPointerMove={handlePointerMove}
                 onPointerUp={endPan}
                 onPointerCancel={endPan}
-                onPointerLeave={endPan}
+                onLostPointerCapture={endPan}
               >
-                <div id="v-content" ref={contentRef}>
+                <div id="v-content" ref={contentRef} style={{ cursor: zoomMode === 'actual' ? 'zoom-out' : 'zoom-in' }}>
                   <img
                     id="v-img"
+                    draggable={false}
                     ref={imgRef}
                     alt=""
                     src={fullSize.src}
@@ -1142,7 +1154,36 @@ export function Viewer({
             </div>
 
             {cullMode && (
-              <div id="vcull">
+              <div id="vcull" style={{ '--film-height': `${filmHeight}px` } as CSSProperties}>
+                <div
+                  id="vfilm-resize"
+                  role="separator"
+                  tabIndex={0}
+                  aria-label="缩略图高度"
+                  aria-valuemin={40}
+                  aria-valuemax={180}
+                  aria-valuenow={filmHeight}
+                  title="上下拖动调整缩略图高度，双击恢复默认"
+                  onDoubleClick={() => updateHeight(84)}
+                  onKeyDown={event => {
+                    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+                    event.preventDefault();
+                    updateHeight(filmHeight + (event.key === 'ArrowUp' ? 8 : -8));
+                  }}
+                  onPointerDown={event => {
+                    if (event.button !== 0 || !event.isPrimary) return;
+                    const item = event.currentTarget.parentElement?.querySelector<HTMLElement>('.v-film-item');
+                    resizeStart.current = { y: event.clientY, height: item?.offsetHeight ?? filmHeight };
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                  }}
+                  onPointerMove={event => {
+                    const start = resizeStart.current;
+                    if (start && event.currentTarget.hasPointerCapture(event.pointerId)) {
+                      updateHeight(start.height + start.y - event.clientY);
+                    }
+                  }}
+                  onLostPointerCapture={() => { resizeStart.current = null; }}
+                />
                 <div id="vcull-bar">
                   <span id="vcull-scope">
                     {photos[0]?.folder || '(根目录)'} · {photos.length} 张
@@ -1166,60 +1207,13 @@ export function Viewer({
                       );
                     })}
                   </div>
-                  <button
-                    id="vcull-keep"
-                    type="button"
-                    className={currentPhoto.keep ? 'active' : undefined}
-                    aria-pressed={currentPhoto.keep === true}
-                    title={currentPhoto.keep ? '取消保留 (Q / 空格)' : '保留 (Q / 空格)'}
-                    disabled={readOnly}
-                    onClick={handleToggleKeep}
-                  >
-                    {currentPhoto.keep ? '已保留' : '保留'}
-                  </button>
-                  {onCleanupUnkept && (
-                    <button
-                      id="vcull-cleanup"
-                      type="button"
-                      className="danger"
-                      title="将当前文件夹中未保留的照片加入待删除列表"
-                      disabled={readOnly || cleanupCount === 0}
-                      onClick={onCleanupUnkept}
-                    >
-                      清理未保留（{cleanupCount}）
+                  {onOpenStaged && !readOnly && (
+                    <button id="vcull-staged" type="button" onClick={onOpenStaged}>
+                      待处理（{stagedOps.length}）
                     </button>
                   )}
                 </div>
-                <div id="vfilmstrip" ref={filmstripRef} role="group" aria-label="当前文件夹照片">
-                  {photos.map((photo, i) => {
-                    const rating = photo.rating ?? 0;
-                    return (
-                      <button
-                        key={subpath(photo)}
-                        type="button"
-                        className={[
-                          'v-film-item',
-                          i === index ? 'active' : '',
-                          photo.keep ? 'keep' : '',
-                        ].filter(Boolean).join(' ')}
-                        aria-current={i === index ? 'true' : undefined}
-                        aria-label={`${photo.filename}${photo.keep ? '，已保留' : ''}`}
-                        title={photo.filename}
-                        onClick={() => onNavigate(i)}
-                      >
-                        <img
-                          src={thumbUrl(photo)}
-                          alt=""
-                          loading="lazy"
-                          decoding="async"
-                          draggable={false}
-                        />
-                        {rating > 0 && <span className="v-film-star">★{rating}</span>}
-                        {photo.keep && <span className="v-film-keep" aria-label="已保留" />}
-                      </button>
-                    );
-                  })}
-                </div>
+                <Filmstrip deletes={staged.deletes} photos={photos} index={index ?? 0} onNavigate={onNavigate} />
               </div>
             )}
           </>
@@ -1275,5 +1269,78 @@ export function Viewer({
         </>
       )}
     </>
+  );
+}
+
+// Keep the full scroll range while mounting only the visible thumbnails and a small margin.
+function Filmstrip({ photos, index, onNavigate, deletes }: Pick<ViewerProps, 'photos' | 'onNavigate'> & { index: number; deletes: ReadonlySet<string> }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const count = photos.length;
+  const [range, setRange] = useState({ start: 0, end: 32, pitch: 100, gap: 6 });
+  useLayoutEffect(() => {
+    const strip = ref.current;
+    if (!strip) return;
+    const measure = (center: boolean) => {
+      const item = strip.querySelector<HTMLElement>('.v-film-item');
+      if (!item || !strip.clientWidth) return;
+      const gap = parseFloat(getComputedStyle(strip).columnGap) || 0;
+      const pitch = item.offsetWidth + gap;
+      if (!pitch) return;
+      const left = center ? Math.max(0, (index + 0.5) * pitch - (strip.clientWidth + gap) / 2) : strip.scrollLeft;
+      const start = Math.max(0, Math.floor(left / pitch) - 8);
+      const end = Math.min(count, Math.ceil((left + strip.clientWidth) / pitch) + 8);
+      setRange(old => old.start === start && old.end === end && old.pitch === pitch && old.gap === gap
+        ? old : { start, end, pitch, gap });
+      if (center) strip.scrollLeft = left;
+    };
+    const scroll = () => measure(false);
+    const resize = new ResizeObserver(() => measure(true));
+    resize.observe(strip);
+    strip.addEventListener('scroll', scroll, { passive: true });
+    measure(true);
+    return () => {
+      resize.disconnect();
+      strip.removeEventListener('scroll', scroll);
+    };
+  }, [index, count, range.pitch]);
+  const start = range.start < count ? range.start : 0;
+  const end = Math.min(count, range.end);
+  const spacer = (n: number) => n > 0
+    ? <span aria-hidden="true" style={{ flex: `0 0 ${n * range.pitch - range.gap}px` }} /> : null;
+  return (
+    <div id="vfilmstrip" ref={ref} role="group" aria-label="当前文件夹照片" data-count={count}>
+      {spacer(start)}
+      {photos.slice(start, end).map((photo, offset) => {
+        const i = start + offset;
+        const deleted = deletes.has(subpath(photo));
+        const rating = photo.rating ?? 0;
+        return (
+          <button
+            key={subpath(photo)}
+            type="button"
+            className={[
+              'v-film-item',
+              deleted ? 'pending-delete' : '',
+              i === index ? 'active' : '',
+            ].filter(Boolean).join(' ')}
+            aria-current={i === index ? 'true' : undefined}
+            aria-label={`${photo.filename}${deleted ? '，待删除' : ''}`}
+            title={photo.filename}
+            onClick={() => onNavigate(i)}
+          >
+            <img
+              src={thumbUrl(photo)}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              draggable={false}
+            />
+            {deleted && <span className="v-film-delete">待删除</span>}
+            {rating > 0 && <span className="v-film-star">★{rating}</span>}
+          </button>
+        );
+      })}
+      {spacer(count - end)}
+    </div>
   );
 }

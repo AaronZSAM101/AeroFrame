@@ -25,8 +25,6 @@ const TIME_SCALES: TimeScale[] = ['none', 'year', 'month', 'day'];
 const ZOOM_MODES: ZoomMode[] = ['fit', 'actual', 'fill'];
 const CULL_FILTERS: CullFilter[] = [
   'all',
-  'keep',
-  'unkeep',
   'unrated',
   'stars1',
   'stars2',

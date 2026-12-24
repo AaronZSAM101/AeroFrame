@@ -80,7 +80,7 @@ function writeSetParam(params: URLSearchParams, key: string, values: string[]) {
 
 export function GalleryPage() {
   const dispatch = useAppDispatch();
-  const { message, modal } = AntdApp.useApp();
+  const { message } = AntdApp.useApp();
 
   const photos = useAppSelector((state) => state.photos.photos);
   const stagedOps = useAppSelector((state) => state.photos.stagedOps);
@@ -186,9 +186,10 @@ export function GalleryPage() {
     () => (cullSp ? photos.find((photo) => subpath(photo) === cullSp) ?? null : null),
     [cullSp, photos],
   );
+  const cullFolder = cullPhoto?.folder;
   const cullPhotos = useMemo(
-    () => (cullPhoto ? photos.filter((photo) => photo.folder === cullPhoto.folder) : []),
-    [photos, cullPhoto],
+    () => (cullFolder != null ? photos.filter((photo) => photo.folder === cullFolder) : []),
+    [photos, cullFolder],
   );
   const safeCullIndex = cullSp
     ? cullPhotos.findIndex((photo) => subpath(photo) === cullSp)
@@ -199,14 +200,6 @@ export function GalleryPage() {
     : viewerPhoto
       ? 'photo'
       : 'gallery';
-  const cullCleanupTargets = useMemo(
-    () =>
-      cullPhotos
-        .filter((photo) => photo.keep !== true && !staged.deletes.has(subpath(photo)))
-        .map((photo) => subpath(photo)),
-    [cullPhotos, staged],
-  );
-
   const pushPage = (path: string) => {
     const url = new URL(window.location.href);
     url.pathname = workspacePath(path);
@@ -332,10 +325,10 @@ export function GalleryPage() {
           setLoadError(errorText(error));
         }
       }
-      if (seq === loadSeqRef.current) hideLoadingLater(300);
+      if (seq === loadSeqRef.current) dispatch(setLoading({ visible: false, progress: 0 }));
       return list;
     },
-    [dispatch, hideLoadingLater, message, refreshSpots, refreshStaged],
+    [dispatch, message, refreshSpots, refreshStaged],
   );
 
   useEffect(() => {
@@ -689,47 +682,6 @@ export function GalleryPage() {
     }
   };
 
-  const cleanupUnkept = async (targets: string[]) => {
-    if (readOnly || deletingRef.current || !targets.length) return;
-    deletingRef.current = true;
-    setDeleting(true);
-    let stagedCount = 0;
-    let failed = 0;
-    try {
-      for (const sp of targets) {
-        try {
-          await StageApi.stage({ kind: 'delete', src: sp });
-          stagedCount += 1;
-        } catch {
-          failed += 1;
-        }
-      }
-      await refreshStaged();
-    } finally {
-      deletingRef.current = false;
-      setDeleting(false);
-    }
-    if (stagedCount) {
-      setStagedOpen(true);
-    }
-    if (failed) {
-      message.error(`${failed} 张照片未能加入待删除列表`);
-    }
-  };
-
-  const handleCleanupUnkept = () => {
-    if (readOnly || !cullCleanupTargets.length) return;
-    const folderLabel = cullPhoto?.folder || '(根目录)';
-    modal.confirm({
-      title: '清理未保留照片',
-      content: `将把“${folderLabel}”中的 ${cullCleanupTargets.length} 张未保留照片加入待删除列表。下一步会打开分批列表，可先检查再应用。`,
-      okText: '加入待删除',
-      okButtonProps: { danger: true },
-      cancelText: '取消',
-      onOk: () => cleanupUnkept(cullCleanupTargets),
-    });
-  };
-
   // ── 右键菜单 ────────────────────────────────────────────────────────────
   const handleContextMenu = (event: MouseEvent<HTMLDivElement>, entry: GalleryCardEntry) => {
     event.preventDefault();
@@ -851,9 +803,10 @@ export function GalleryPage() {
     const withExif = filtered.filter((photo) => hasAnyExif(photo.exif)).length;
     const viewLabel = baseView === 'folder' ? '按文件夹' : '全部';
     const scaleLabel = SCALE_LABEL[timeScale] ?? '无时间分组';
+    const exifStats = filtered.some(photo => photo.metadata_pending) ? '正在读取 EXIF…' : `${withExif} 张含 EXIF`;
     const head = searchTerm
-      ? `${filtered.length} / ${photos.length} 张，${withExif} 张含 EXIF，${viewLabel}，${scaleLabel}`
-      : `${filtered.length} 张，${withExif} 张含 EXIF，${viewLabel}，${scaleLabel}`;
+      ? `${filtered.length} / ${photos.length} 张，${exifStats}，${viewLabel}，${scaleLabel}`
+      : `${filtered.length} 张，${exifStats}，${viewLabel}，${scaleLabel}`;
     return selected.length ? `${head}，已选 ${selected.length} 张` : head;
   }, [filtered, photos.length, searchTerm, baseView, timeScale, selected.length]);
 
@@ -899,8 +852,7 @@ export function GalleryPage() {
       onNavigate={navigateCull}
       onOpenFileOp={(kind, src) => setFileOp({ kind, src })}
       onOpenExifEdit={setExifSrc}
-      cleanupCount={cullCleanupTargets.length}
-      onCleanupUnkept={handleCleanupUnkept}
+      onOpenStaged={() => setStagedOpen(true)}
     />
   );
 
@@ -1019,7 +971,11 @@ export function GalleryPage() {
         onReloadPhotos={() => void loadPhotos()}
       />
 
-      <TrashModal open={trashOpen} onClose={() => setTrashOpen(false)} />
+      <TrashModal
+        open={trashOpen}
+        onClose={() => setTrashOpen(false)}
+        onReview={() => { setTrashOpen(false); setStagedOpen(true); }}
+      />
 
       <CompareModal
         open={compareOpen}

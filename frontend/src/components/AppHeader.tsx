@@ -35,8 +35,6 @@ const SCALE_OPTIONS = [
 
 const CULL_OPTIONS: { value: CullFilter; label: string }[] = [
   { value: 'all', label: '全部' },
-  { value: 'keep', label: '保留' },
-  { value: 'unkeep', label: '未保留' },
   { value: 'unrated', label: '未评分' },
   { value: 'stars1', label: '★1 星以上' },
   { value: 'stars2', label: '★2 星以上' },

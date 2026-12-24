@@ -86,14 +86,12 @@ describe('filterPhotos', () => {
     expect(filterPhotos(list, '3207')).toEqual([list[0]]);
   });
 
-  it('combines the search term with keep and rating filters', () => {
+  it('combines the search term with rating filters', () => {
     const kept = photo({ filename: 'kept.jpg', keep: true, rating: 4 });
     const hidden = photo({ filename: 'kept-low.jpg', keep: true, rating: 2 });
     const unkept = photo({ filename: 'unkept.jpg', keep: false, rating: 0 });
     const list = [kept, hidden, unkept];
 
-    expect(filterPhotos(list, '', 'keep')).toEqual([kept, hidden]);
-    expect(filterPhotos(list, '', 'unkeep')).toEqual([unkept]);
     expect(filterPhotos(list, '', 'unrated')).toEqual([unkept]);
     expect(filterPhotos(list, '', 'stars2')).toEqual([kept, hidden]);
     expect(filterPhotos(list, 'kept', 'stars4')).toEqual([kept]);

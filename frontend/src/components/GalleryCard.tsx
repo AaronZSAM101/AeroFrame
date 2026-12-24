@@ -87,8 +87,6 @@ function GalleryCardInner({
   const regs = photo.regs ?? [];
   const regFromOcr = photo.reg_source === 'ocr';
   const rating = photo.rating ?? 0;
-  const kept = photo.keep === true;
-  const cullBits = [rating > 0 ? `★${rating}` : '', kept ? '保留' : ''].filter(Boolean);
 
   return (
     <div
@@ -115,7 +113,7 @@ function GalleryCardInner({
           />
         </div>
         <LazyThumb src={thumbUrl(photo)} alt={photo.filename} />
-        {!hasExif && <span className="badge no-exif">NO EXIF</span>}
+        {!hasExif && !photo.metadata_pending && <span className="badge no-exif">NO EXIF</span>}
         {isDeleted && <span className="badge staged">待删除</span>}
         {isRenamed && (
           <span className="badge rename" title={`${sp} → ${staged.renameMap.get(sp) || sp}`}>
@@ -138,14 +136,7 @@ function GalleryCardInner({
             {regs.slice(0, 2).join(' ')}
           </span>
         )}
-        {cullBits.length > 0 && (
-          <span
-            className={`badge cull${kept ? ' keep' : ''}`}
-            title={`筛图：${rating > 0 ? `${rating} 星` : '未评分'}，${kept ? '保留' : '未保留'}`}
-          >
-            {cullBits.join(' ')}
-          </span>
-        )}
+        {rating > 0 && <span className="badge cull" title={`${rating} 星`}>★{rating}</span>}
         <span className="badge num">#{number}</span>
       </div>
       <div className="card-info">

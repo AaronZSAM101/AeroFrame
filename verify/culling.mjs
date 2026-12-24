@@ -27,6 +27,10 @@ const wait = async (check, label, timeout = 15000) => {
 };
 async function start(readOnly = false, options = {}) {
   const environment = { ...globalThis.process.env, PHOTOS_DIR: path.join(scratch, 'photos'), AEROFRAME_DATA_DIR: path.join(scratch, readOnly ? 'ro' : 'rw'), PHOTO_VIEWER_CACHE_DIR: path.join(scratch, 'cache'), PORT: '0', READ_ONLY: String(readOnly), RUST_LOG: 'photo_viewer=info' };
+  if (options.noTools) {
+    environment.PATH = path.join(scratch, 'no-tools');
+    environment.PHOTO_VIEWER_CACHE_DIR = path.join(scratch, 'no-tools-cache');
+  }
   if (options.savedCulling) delete environment.CULLING_PHOTOS_DIR;
   else environment.CULLING_PHOTOS_DIR = path.join(scratch, 'culling-photos');
   const process = spawn(binary, ['--no-browser'], {
@@ -92,6 +96,12 @@ try {
   assert.match(new URL(page.url()).pathname, /^\/finished\/view\//);
   assert.equal(await page.$('#vfilmstrip'), null);
   report('finished mode preserves the photo viewer and original tools');
+  await page.keyboard.press('Backspace');
+  await page.waitForSelector('#v-delete-btn.staged');
+  await page.keyboard.press('Backspace');
+  await page.waitForSelector('#v-delete-btn:not(.staged)');
+  assert.equal((await (await app.api('/api/stage/list', null, 'finished')).json()).length, 0);
+  report('Backspace toggles pending deletion in the finished viewer');
   await Promise.all([
     page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
     page.$eval('.workspace-switch', (switcher) => [...switcher.querySelectorAll('.ant-segmented-item')].find((item) => item.textContent === '筛图模式').click()),
@@ -121,32 +131,129 @@ try {
   assert.ok(await page.$('#v-rename-btn'));
   assert.ok(await page.$('#v-equalize'));
   report('culling uses the complete folder and reuses the original viewing tools');
-  await page.keyboard.press('5'); await page.keyboard.press('q');
-  await wait(async () => { const photo = await tag('Burst A/a.png'); return photo.rating === 5 && photo.keep; }, 'rating persisted');
+  await page.click('#v-delete-btn');
+  await page.waitForSelector('.v-film-item.active.pending-delete .v-film-delete');
+  await page.click('#v-next');
+  await page.waitForSelector('.v-film-item:not(.active).pending-delete');
+  await page.click('#v-prev');
+  await page.waitForSelector('.v-film-item.active.pending-delete');
+  await page.click('#v-delete-btn');
+  await page.waitForSelector('.v-film-delete', { hidden: true });
+  report('filmstrip shows and clears pending deletion across navigation');
+  assert.equal(await page.$('#vcull-keep, #vcull-cleanup'), null);
+  const grip = await page.$eval('#vfilm-resize', el => {
+    const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2];
+  });
+  const filmHeight = () => page.$eval('.v-film-item', el => el.offsetHeight);
+  assert.equal(await filmHeight(), 84);
+  await page.mouse.move(...grip);
+  await page.mouse.down();
+  await page.mouse.move(grip[0], grip[1] - 35, {steps: 6});
+  await page.mouse.up();
+  await page.waitForFunction(() => document.querySelector('.v-film-item').offsetHeight === 119);
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#vcull-keep.active');
+  await page.waitForSelector('#vfilm-resize');
+  assert.equal(await filmHeight(), 119);
+  await page.click('#vfilm-resize', { clickCount: 2 });
+  await page.waitForFunction(() => document.querySelector('.v-film-item').offsetHeight === 84);
+  report('filmstrip height adjusts, persists and resets');
+  const cursor = () => page.$eval('#v-img', el => getComputedStyle(el).cursor);
+  const zoom = () => page.$eval('#v-zoom-sel', el => el.value);
+  await page.waitForFunction(() => document.querySelector('#v-img').naturalWidth > 0);
+  assert.equal(await cursor(), 'zoom-in');
+  await page.click('#v-img');
+  assert.equal(await zoom(), 'actual');
+  assert.equal(await cursor(), 'zoom-out');
+  await page.click('#v-img');
+  assert.equal(await zoom(), 'fit');
+  report('single click toggles the magnifier and fits the image again');
+  const originalUrl = page.url();
+  await page.keyboard.down('Backspace');
+  await page.waitForSelector('.v-film-item:not(.active).pending-delete .v-film-delete');
+  await page.waitForFunction(() => document.querySelector('.v-film-item.active').title === 'b.png');
+  await page.keyboard.down('Backspace');
+  await page.keyboard.up('Backspace');
+  await page.evaluate(() => {
+    const field = document.createElement('input');
+    field.id = 'backspace-test';
+    field.value = 'abc';
+    document.body.append(field);
+    field.focus();
+    field.setSelectionRange(3, 3);
+  });
+  await page.keyboard.press('Backspace');
+  assert.equal(await page.$eval('#backspace-test', field => {
+    field.remove();
+    return field.value;
+  }), 'ab');
+  assert.equal((await (await app.api('/api/stage/list')).json()).length, 1);
+  await page.click('#v-prev');
+  await page.waitForSelector('.v-film-item.active.pending-delete');
+  await page.keyboard.press('Backspace');
+  await page.waitForSelector('.v-film-delete', { hidden: true });
+  assert.equal(page.url(), originalUrl);
+  assert.equal((await (await app.api('/api/stage/list')).json()).length, 0);
+  report('Backspace marks and unmarks the active thumbnail, ignoring key repeats and text edits');
+  await page.keyboard.press('5');
+  await wait(async () => { const photo = await tag('Burst A/a.png'); return photo.rating === 5; }, 'rating persisted');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.v-star.active');
   assert.equal(await page.$$eval('.v-star.active', (nodes) => nodes.length), 5);
-  report('rating and keep survive page reload');
+  report('rating survives page reload');
   await page.keyboard.press('ArrowRight');
   await page.waitForFunction(() => document.querySelector('#v-name')?.textContent?.includes('b.png'));
   await page.keyboard.press('1'); await page.keyboard.press('4'); await page.keyboard.press('2');
   await wait(async () => (await tag('Burst A/b.png')).rating === 2, 'ordered rating writes');
   report('rapid rating writes preserve the final value');
-  await page.$eval('#vcull-cleanup', (button) => button.click());
-  await page.waitForSelector('.ant-modal-confirm');
-  assert.equal((await (await app.api('/api/stage/list')).json()).length, 0);
-  await page.$eval('.ant-modal-confirm .ant-btn-primary', (button) => button.click());
-  await wait(async () => (await (await app.api('/api/stage/list')).json()).length === 2, 'unkept staged');
-  assert.equal((await photos()).filter((p) => p.folder === 'Burst A').length, 3);
-  report('cleanup requires confirmation and stages only unkept photos');
-  await app.api('/api/stage/clear', {});
-  await page.goto(`${cullBase}/cull/Burst%20A/a.png?view=folder&cull=keep`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${cullBase}/cull/Burst%20A/a.png?view=folder&cull=stars5`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#viewer.cull');
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => location.pathname === '/culling/');
-  assert.equal(new URL(page.url()).searchParams.get('cull'), 'keep');
-  await wait(async () => await page.$$eval('.card', (nodes) => nodes.length) === 1, 'gallery keep filter');
-  report('return to gallery restores the keep filter');
+  assert.equal(new URL(page.url()).searchParams.get('cull'), 'stars5');
+  await wait(async () => await page.$$eval('.card', (nodes) => nodes.length) === 1, 'gallery rating filter');
+  report('return to gallery restores the rating filter');
+  await page.goto(`${cullBase}/cull/Burst%20A/b.png?sort=name-asc`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#v-delete-btn');
+  await page.keyboard.press('Backspace');
+  await page.waitForFunction(() => document.querySelector('.v-film-item.active')?.title === 'c.png');
+  await page.keyboard.press('Backspace');
+  await page.waitForSelector('.v-film-item.active.pending-delete');
+  assert.equal(await page.$eval('.v-film-item.active', el => el.title), 'c.png');
+  const queue = async () => (await app.api('/api/stage/list')).json();
+  assert.deepEqual((await queue()).map(op => op.src), ['Burst A/b.png', 'Burst A/c.png']);
+  await page.click('#vcull-staged');
+  await page.waitForSelector('.staged-item');
+  assert.equal((await app.api('/api/stage/apply', {})).status, 200);
+  const folder = path.join(scratch, 'culling-photos/Burst A');
+  assert.deepEqual(await fs.readdir(folder), ['a.png']);
+  assert.deepEqual(await fs.readFile(path.join(folder, 'a.png')), Buffer.from(png, 'base64'));
+  report('only explicitly marked photos move to trash, stopping at the last image');
+  await page.goto(`${cullBase}/?view=folder`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#loading:not(.show)');
+  await page.click('.toolbar-more');
+  await page.waitForSelector('.ant-dropdown-menu-item');
+  await page.evaluate(() => [...document.querySelectorAll('.ant-dropdown-menu-item')].find(el => el.textContent.includes('回收站')).click());
+  await page.waitForSelector('.trash-item input');
+  await page.$eval('.trash-item input', el => el.click());
+  await page.waitForFunction(() => document.querySelector('#trash-all')?.indeterminate);
+  await page.click('#trash-all');
+  assert.equal(await page.$$eval('.trash-item input:checked', els => els.length), 2);
+  await page.click('#trash-restore');
+  await page.waitForFunction(() => document.querySelectorAll('.trash-item input:disabled').length === 2 && !document.querySelector('#trash-restore.ant-btn-loading'));
+  assert.deepEqual((await queue()).map(op => op.dst).sort(), ['Burst A/b.png', 'Burst A/c.png']);
+  await fs.writeFile(path.join(folder, 'b.png'), 'existing');
+  assert.equal((await app.api('/api/stage/apply', {})).status, 409);
+  assert.equal(await fs.readFile(path.join(folder, 'b.png'), 'utf8'), 'existing');
+  assert.equal((await queue()).length, 2);
+  await fs.unlink(path.join(folder, 'b.png'));
+  await page.evaluate(() => [...document.querySelectorAll('.ant-modal-footer button')].find(el => el.textContent.includes('查看分批')).click());
+  await page.waitForSelector('.staged-item');
+  await page.$eval('.staged-list', el => el.closest('.ant-modal').querySelector('.ant-modal-footer button:last-child').click());
+  await wait(async () => (await fs.readdir(folder)).length === 3, 'batch restored');
+  for (const name of ['a.png', 'b.png', 'c.png']) {
+    assert.deepEqual(await fs.readFile(path.join(folder, name)), Buffer.from(png, 'base64'));
+  }
+  report('trash multi-select and select-all restore original paths and protect existing files');
   await page.goto(`${cullBase}/?view=folder`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.card[data-sp="Burst A/a.png"]');
   await page.waitForSelector('#loading:not(.show)');
@@ -155,12 +262,34 @@ try {
   await page.waitForFunction(() => location.pathname === '/culling/');
   await page.goForward(); await page.waitForFunction(() => location.pathname.startsWith('/culling/cull/'));
   report('browser back and forward restore the culling gallery and viewer');
-  const ro = await start(true);
+  const ro = await start(true, { noTools: true });
   await page.goto(`${ro.base}/culling/cull/Burst%20A/a.png`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#vcull-keep:disabled');
+  await page.waitForSelector('.v-star:disabled');
   assert.equal((await ro.api('/api/cull', { src: 'Burst A/a.png', rating: 1 })).status, 403);
   assert.equal((await ro.api('/api/admin/workspace', { workspace: 'finished' })).status, 403);
   report('readonly culling disables controls and rejects writes');
+  const r6 = samples.find(sample => sample.id === 4662);
+  if (r6) {
+    const read = async () => (await (await ro.api('/api/photos')).json()).find(p => p.filename === r6.file);
+    await wait(async () => (await read())?.metadata_pending === false, 'camera metadata loaded');
+    const { exif, date_sort_key } = await read();
+    assert.deepEqual([exif.model, date_sort_key, exif.iso, exif.f_number, exif.exposure_time, exif.focal_length],
+      ['Canon EOS R6', 20210512121633, '100', 'f/25.0', '1/4s', '200.0 mm']);
+    report('CR3 camera, date and exposure are available without external tools');
+  }
+  if (samples.length) {
+    await wait(async () => {
+      const response = await ro.api('/api/photos');
+      return Number(response.headers.get('x-metadata-pending')) === 0;
+    }, 'public RAW metadata');
+    const photos = await (await ro.api('/api/photos')).json();
+    for (const sample of samples) {
+      const e = photos.find(p => p.filename === sample.file).exif;
+      assert.ok(e.model && e.date_taken && e.iso && e.f_number && e.exposure_time && e.focal_length, sample.file);
+      assert.ok(e.image_width > 1000 && e.image_height > 1000, sample.file);
+    }
+    report('public RAW metadata and dimensions load without ExifTool');
+  }
   await page.goto(`${cullBase}/cull/Fallback/bad.CR3`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#v-zoom-sel');
   await page.select('#v-zoom-sel', 'actual');
@@ -223,6 +352,20 @@ try {
       await page.select('#v-zoom-sel', 'fit');
       await page.waitForFunction(() => document.querySelector('#v-img')?.naturalWidth === 1620);
       await page.waitForFunction(() => document.querySelector('#v-img')?.naturalWidth === 2400);
+      const pt = await page.$eval('#v-img', img => {
+        const r = img.getBoundingClientRect();
+        return [r.x + 0.67 * r.width, r.y + 0.42 * r.height];
+      });
+      await page.mouse.click(...pt);
+      await page.waitForFunction(() => document.querySelector('#v-img').naturalWidth === 5472);
+      const point = await page.$eval('#vstage', el => [(el.scrollLeft + el.clientWidth / 2) / 5472, (el.scrollTop + el.clientHeight / 2) / 3648]);
+      assert.ok(Math.abs(point[0] - 0.67) < 0.01 && Math.abs(point[1] - 0.42) < 0.01, JSON.stringify(point));
+      await page.mouse.move(...pt); await page.mouse.down();
+      await page.mouse.move(pt[0] - 80, pt[1] + 20, { steps: 6 }); await page.mouse.up();
+      assert.equal(await zoom(), 'actual');
+      await page.mouse.click(...pt);
+      assert.equal(await zoom(), 'fit');
+      report('RAW magnifier centers the clicked point and drag does not toggle zoom');
       await page.setViewport({ width: 1500, height: 1000, deviceScaleFactor: 1 });
       report('high-DPI viewing shows a fast preview before upgrading the image');
     }

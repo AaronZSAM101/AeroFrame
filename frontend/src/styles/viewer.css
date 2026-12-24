@@ -20,7 +20,10 @@
 #v-delete-btn.staged{background:var(--danger-strong);color:var(--on-danger);border-color:var(--danger-border)}
 #v-delete-btn.staged:hover{background:var(--danger-hover);border-color:var(--danger-hover);color:var(--on-danger)}
 
-#vcull{display:flex;flex-direction:column;gap:8px;flex-shrink:0;padding:8px 12px 10px;background:var(--surface);border-top:1px solid var(--border);z-index:3}
+#vfilm-resize{position:absolute;inset:-5px 0 auto;height:13px;display:grid;place-items:center;cursor:ns-resize;touch-action:none;user-select:none}
+#vfilm-resize::after{content:"";width:46px;height:4px;border-radius:4px;background:var(--border2)}
+#vfilm-resize:hover::after,#vfilm-resize:focus-visible::after,#vfilm-resize:active::after{background:var(--accent)}
+#vcull{position:relative;display:flex;flex-direction:column;gap:8px;flex-shrink:0;padding:8px 12px 10px;background:var(--surface);border-top:1px solid var(--border);z-index:3}
 #vcull-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 #vcull-scope{font-family:var(--mono);font-size:10px;color:var(--muted);margin-right:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 #vcull-rating{display:flex;align-items:center;gap:0}
@@ -29,22 +32,20 @@
 .v-star.active{color:var(--accent2)}
 .v-star:focus-visible{outline:1px solid var(--accent);outline-offset:1px}
 .v-star:disabled{opacity:.5;cursor:default}
-#vcull-keep,#vcull-cleanup{font-family:var(--sans);font-size:11px;min-height:28px;padding:5px 10px;border:1px solid var(--border2);border-radius:4px;background:var(--surface2);color:var(--text);cursor:pointer}
-#vcull-keep:hover:not(:disabled){border-color:var(--accent);background:var(--surface-hover)}
-#vcull-keep.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
-#vcull-cleanup:hover:not(:disabled){border-color:var(--danger);color:var(--danger-hover)}
-#vcull-keep:disabled,#vcull-cleanup:disabled{opacity:.45;cursor:default}
+#vcull-staged{font-family:var(--sans);font-size:11px;min-height:28px;padding:5px 10px;border:1px solid var(--border2);border-radius:4px;background:var(--surface2);color:var(--text);cursor:pointer}
+#vcull-staged:hover{border-color:var(--accent);background:var(--surface-hover)}
 #vfilmstrip{display:flex;align-items:stretch;gap:6px;overflow-x:auto;overflow-y:hidden;padding:1px 0 3px;scrollbar-width:thin}
-.v-film-item{position:relative;flex:0 0 auto;width:94px;height:64px;padding:0;border:1px solid transparent;border-radius:4px;overflow:hidden;background:#000;cursor:pointer;opacity:.72}
+.v-film-item{position:relative;flex:0 0 auto;height:clamp(40px,var(--film-height),30vh);aspect-ratio:3/2;min-width:0;padding:0;border:1px solid transparent;border-radius:4px;overflow:hidden;background:#000;cursor:pointer;opacity:.72}
 .v-film-item:hover{opacity:1;border-color:var(--border2)}
 .v-film-item.active{opacity:1;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-ring)}
 .v-film-item img{display:block;width:100%;height:100%;object-fit:cover}
+.v-film-item.pending-delete img{opacity:.42}
+.v-film-item.pending-delete:not(.active){border-color:var(--danger-border);opacity:1}
+.v-film-delete{position:absolute;bottom:2px;left:2px;padding:1px 4px;border-radius:3px;background:var(--danger-strong);color:var(--on-danger);font-size:10px;line-height:1.3}
 .v-film-star{position:absolute;top:4px;right:4px;padding:1px 4px;border-radius:2px;background:rgba(0,0,0,.72);color:var(--accent2);font-family:var(--mono);font-size:9px;line-height:1.2}
-.v-film-keep{position:absolute;left:6px;top:6px;width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 1px rgba(0,0,0,.55)}
-
 #vmain{flex:1;display:flex;min-height:0;position:relative}
 #vstage{flex:1;display:flex;background:#000;position:relative;overflow:auto;min-width:0;cursor:grab;touch-action:none}
-#vstage.is-panning{cursor:grabbing;user-select:none}
+#vstage.is-panning,#vstage.is-panning #v-content{cursor:grabbing!important;user-select:none}
 #v-content{position:relative;flex:0 0 auto;margin:auto;min-width:1px;min-height:1px}
 #v-img,#v-canvas{position:absolute;inset:0;width:100%;height:100%;max-width:none;max-height:none;object-fit:fill;display:block}
 #v-canvas{display:none}

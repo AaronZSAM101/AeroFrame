@@ -88,8 +88,12 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
               <div className="shortcut-desc">EXIF 信息面板</div>
             </div>
             <div className="shortcut-row">
-              <div className="shortcut-keys"><Kbd>D</Kbd></div>
-              <div className="shortcut-desc">加入待删除 / 取消</div>
+              <div className="shortcut-keys"><Kbd>Backspace</Kbd></div>
+              <div className="shortcut-desc">标记删除并前进，已标记时撤销</div>
+            </div>
+            <div className="shortcut-row">
+              <div className="shortcut-keys"><Kbd>Del</Kbd> <Kbd>D</Kbd></div>
+              <div className="shortcut-desc">切换待删除标记</div>
             </div>
             <div className="shortcut-row">
               <div className="shortcut-keys"><Kbd>Z</Kbd></div>
@@ -114,12 +118,12 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
               <div className="shortcut-desc">清除星级</div>
             </div>
             <div className="shortcut-row">
-              <div className="shortcut-keys"><Kbd>Q</Kbd> <Kbd>空格</Kbd></div>
-              <div className="shortcut-desc">切换保留标记</div>
+              <div className="shortcut-keys"><Kbd>Backspace</Kbd></div>
+              <div className="shortcut-desc">标记删除并前进，已标记时撤销</div>
             </div>
             <div className="shortcut-row">
-              <div className="shortcut-keys"><Kbd>Del</Kbd></div>
-              <div className="shortcut-desc">当前照片加入待删除 / 取消</div>
+              <div className="shortcut-keys"><Kbd>Del</Kbd> <Kbd>D</Kbd></div>
+              <div className="shortcut-desc">切换待删除标记</div>
             </div>
           </div>
         </section>
