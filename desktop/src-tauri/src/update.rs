@@ -1,4 +1,4 @@
-//! GitHub Releases based update check for the macOS desktop shell.
+//! GitHub Releases based update check for the desktop shell.
 
 use semver::Version;
 use serde::Deserialize;
@@ -20,9 +20,11 @@ use crate::RuntimeState;
 const UPDATE_OWNER: &str = "AaronZSAM101";
 const UPDATE_REPO: &str = "AeroFrame";
 const RELEASE_PAGE_SIZE: usize = 20;
+#[cfg(target_os = "macos")]
 const APP_BUNDLE_NAME: &str = "AeroFrame Desktop.app";
 const WINDOW_TITLE: &str = "AeroFrame 航影";
 const WINDOW_TITLE_DOWNLOADING: &str = "AeroFrame 航影 — 正在下载更新";
+#[cfg(target_os = "macos")]
 const UPDATE_SCRIPT: &str = r#"#!/bin/sh
 set -u
 
@@ -54,7 +56,8 @@ while kill -0 "$PROCESS_ID" 2>/dev/null; do
 done
 
 if [ -e "$BACKUP_APP" ]; then
-    rm -rf "$BACKUP_APP"
+    launch_target_app
+    exit 1
 fi
 
 if ! mv "$TARGET_APP" "$BACKUP_APP"; then
@@ -123,13 +126,21 @@ struct UpdateWorkDir {
 }
 
 impl UpdateWorkDir {
-    fn new() -> Result<Self, String> {
+    fn new(parent: &Path) -> Result<Self, String> {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
-        let path = env::temp_dir().join(format!("aeroframe-update-{}-{stamp}", std::process::id()));
-        fs::create_dir_all(&path).map_err(|error| format!("无法创建更新临时目录：{error}"))?;
+        let path = parent.join(format!(".aeroframe-update-{}-{stamp}", std::process::id()));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&path)
+            .map_err(|error| format!("无法在安装目录暂存更新，请检查写入权限：{error}"))?;
         Ok(Self { path, keep: false })
     }
 
@@ -193,12 +204,9 @@ fn run_check(app: &AppHandle, manual: bool) {
         return;
     };
     let Some(target_app) = current_app_bundle() else {
-        log(
-            app,
-            "automatic updates require running from a macOS app bundle",
-        );
+        log(app, "desktop package not found");
         if manual {
-            show_info(app, "当前构建不是独立的 macOS 应用，无法自动更新。");
+            show_info(app, "请从完整的桌面安装包运行应用后再更新。");
         }
         return;
     };
@@ -300,13 +308,24 @@ fn confirm_update(app: &AppHandle, candidate: &UpdateCandidate, current: &Versio
         .blocking_show()
 }
 
+fn curl() -> Command {
+    let mut command = Command::new("curl");
+    command.arg("--disable");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    command
+}
+
 fn fetch_releases(current: &Version) -> Result<Vec<Release>, String> {
     // AeroFrame is a public repository, so the release list needs no token.
     // GitHub still requires a User-Agent header for its REST API.
     let url = format!(
         "https://api.github.com/repos/{UPDATE_OWNER}/{UPDATE_REPO}/releases?per_page={RELEASE_PAGE_SIZE}"
     );
-    let output = Command::new("curl")
+    let output = curl()
         .args([
             "--fail",
             "--silent",
@@ -367,7 +386,7 @@ fn select_update(
         let Some(version) = parse_release_version(&release.tag_name) else {
             continue;
         };
-        if version <= *current {
+        if !version.pre.is_empty() || !version.cmp_precedence(current).is_gt() {
             continue;
         }
         let Some(asset) = release.assets.iter().find(|asset| asset.name == asset_name) else {
@@ -377,7 +396,12 @@ fn select_update(
         let checksum_url = release
             .assets
             .iter()
-            .find(|candidate| candidate.name == checksum_name)
+            .find(|candidate| {
+                candidate.name == checksum_name
+                    || asset_name
+                        .strip_suffix(".zip")
+                        .is_some_and(|stem| candidate.name == format!("{stem}.sha256"))
+            })
             .map(|checksum| checksum.browser_download_url.clone());
         if expected_sha256.is_none() && checksum_url.is_none() {
             continue;
@@ -419,8 +443,12 @@ fn is_sha256_hex(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn curl_download(url: &str, destination: &Path) -> Result<(), String> {
-    let output = Command::new("curl")
+fn curl_download(
+    url: &str,
+    destination: &Path,
+    progress: Option<(&AppHandle, u64)>,
+) -> Result<(), String> {
+    let mut child = curl()
         .args([
             "--fail",
             "--silent",
@@ -441,9 +469,23 @@ fn curl_download(url: &str, destination: &Path) -> Result<(), String> {
             "--output",
         ])
         .arg(destination)
+        .arg("--")
         .arg(url)
-        .output()
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|error| format!("无法执行 curl：{error}"))?;
+    if let Some((app, size)) = progress.filter(|(_, size)| *size > 0) {
+        while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+            if let (Some(window), Ok(stat)) =
+                (app.get_webview_window("main"), fs::metadata(destination))
+            {
+                let percent = (stat.len().saturating_mul(100) / size).min(100);
+                let _ = window.set_title(&format!("{WINDOW_TITLE_DOWNLOADING} {percent}%"));
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
     if !output.status.success() {
         return Err(format!(
             "下载更新文件失败：{}",
@@ -490,9 +532,17 @@ fn download_and_schedule_update(
     candidate: &UpdateCandidate,
     target_app: &Path,
 ) -> Result<(), String> {
-    let mut work_dir = UpdateWorkDir::new()?;
+    #[cfg(target_os = "macos")]
+    let parent = target_app.parent().ok_or("无法确定应用目录")?;
+    #[cfg(not(target_os = "macos"))]
+    let parent = target_app;
+    let mut work_dir = UpdateWorkDir::new(parent)?;
     let zip_path = work_dir.path().join(&candidate.asset_name);
-    curl_download(&candidate.download_url, &zip_path)?;
+    curl_download(
+        &candidate.download_url,
+        &zip_path,
+        Some((app, candidate.size)),
+    )?;
 
     let expected_sha256 = match &candidate.expected_sha256 {
         Some(hash) => hash.clone(),
@@ -502,7 +552,7 @@ fn download_and_schedule_update(
                 .as_deref()
                 .ok_or_else(|| "发布缺少 SHA256 校验值".to_string())?;
             let checksum_path = work_dir.path().join("update.sha256");
-            curl_download(checksum_url, &checksum_path)?;
+            curl_download(checksum_url, &checksum_path, None)?;
             let text = fs::read_to_string(&checksum_path)
                 .map_err(|error| format!("无法读取 SHA256 校验文件：{error}"))?;
             parse_checksum_file(&text).ok_or_else(|| "SHA256 校验文件格式无效".to_string())?
@@ -516,23 +566,24 @@ fn download_and_schedule_update(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn expected_asset_name() -> Option<&'static str> {
-    #[cfg(target_arch = "aarch64")]
-    {
-        return Some("AeroFrame-Desktop-macos-arm64.zip");
+fn platform_archive(os: &str, arch: &str, translated: bool) -> Option<&'static str> {
+    match (os, arch) {
+        ("macos", "x86_64") if !translated => Some("AeroFrame-Desktop-macos-x64.zip"),
+        ("macos", "aarch64" | "x86_64") => Some("AeroFrame-Desktop-macos-arm64.zip"),
+        ("windows", "x86_64") => Some("AeroFrame-Desktop-windows-x64.zip"),
+        ("linux", "x86_64") => Some("AeroFrame-Desktop-linux-x64.tar.gz"),
+        ("linux", "aarch64") => Some("AeroFrame-Desktop-linux-arm64.tar.gz"),
+        _ => None,
     }
-    #[cfg(target_arch = "x86_64")]
-    {
-        return Some("AeroFrame-Desktop-macos-x64.zip");
-    }
-    #[allow(unreachable_code)]
-    None
 }
 
-#[cfg(not(target_os = "macos"))]
 fn expected_asset_name() -> Option<&'static str> {
-    None
+    let translated = cfg!(all(target_os = "macos", target_arch = "x86_64"))
+        && Command::new("/usr/sbin/sysctl")
+            .args(["-n", "hw.optional.arm64"])
+            .output()
+            .is_ok_and(|out| out.status.success() && out.stdout.trim_ascii() == b"1");
+    platform_archive(env::consts::OS, env::consts::ARCH, translated)
 }
 
 #[cfg(target_os = "macos")]
@@ -552,7 +603,12 @@ fn current_app_bundle() -> Option<PathBuf> {
 
 #[cfg(not(target_os = "macos"))]
 fn current_app_bundle() -> Option<PathBuf> {
-    None
+    let exe = env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let ext = env::consts::EXE_SUFFIX;
+    (exe.file_name()?.to_str()? == format!("aeroframe-desktop{ext}")
+        && dir.join(format!("aeroframe-server{ext}")).is_file())
+    .then(|| dir.to_owned())
 }
 
 #[cfg(target_os = "macos")]
@@ -596,28 +652,56 @@ fn extract_update(
     if parsed != *expected_version {
         return Err(format!("更新包版本为 {parsed}，期望 {expected_version}"));
     }
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(&app)
+        .status()
+        .is_ok_and(|s| s.success());
+    if !signed {
+        return Err("更新包签名校验失败".into());
+    }
     Ok(app)
 }
 
 #[cfg(not(target_os = "macos"))]
 fn extract_update(
-    _zip_path: &Path,
-    _work_dir: &Path,
+    archive: &Path,
+    work_dir: &Path,
     _expected_version: &Version,
 ) -> Result<PathBuf, String> {
-    Err("当前平台暂不支持自动更新".to_string())
+    let mut unpack = Command::new("tar");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        unpack.creation_flags(0x08000000);
+    }
+    let status = unpack
+        .arg("-xf")
+        .arg(archive)
+        .arg("-C")
+        .arg(work_dir)
+        .arg("AeroFrame")
+        .status()
+        .map_err(|e| format!("无法启动 tar 解压更新：{e}"))?;
+    let dir = work_dir.join("AeroFrame");
+    let ext = env::consts::EXE_SUFFIX;
+    if !status.success()
+        || !dir.join("Sources/AeroFrame-source.tar.gz").is_file()
+        || !["aeroframe-desktop", "aeroframe-server"]
+            .iter()
+            .all(|name| dir.join(format!("{name}{ext}")).is_file())
+    {
+        return Err("更新包内容不完整".into());
+    }
+    Ok(dir)
 }
 
-#[cfg(target_os = "macos")]
 fn schedule_install(
     app: &AppHandle,
     work_dir: &Path,
     target_app: &Path,
     new_app: &Path,
 ) -> Result<(), String> {
-    let script_path = work_dir.join("apply-update.sh");
-    fs::write(&script_path, UPDATE_SCRIPT).map_err(|error| format!("无法写入更新脚本：{error}"))?;
-
     let log_path = app.state::<RuntimeState>().log_path.clone();
     let (stdout, stderr) = match (
         OpenOptions::new().create(true).append(true).open(&log_path),
@@ -627,12 +711,29 @@ fn schedule_install(
         _ => (Stdio::null(), Stdio::null()),
     };
 
-    let child = Command::new("/bin/sh")
-        .arg(&script_path)
-        .arg(std::process::id().to_string())
-        .arg(target_app)
-        .arg(new_app)
-        .arg(work_dir)
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new("powershell.exe");
+        cmd.creation_flags(0x08000000)
+            .env("AF_UPDATE_PID", std::process::id().to_string())
+            .env("AF_UPDATE_TARGET", target_app)
+            .env("AF_UPDATE_NEW", new_app)
+            .env("AF_UPDATE_WORK", work_dir)
+            .args(["-NoProfile", "-NonInteractive", "-Command", UPDATE_SCRIPT]);
+        cmd
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", UPDATE_SCRIPT, "aeroframe-update"])
+            .arg(std::process::id().to_string())
+            .arg(target_app)
+            .arg(new_app)
+            .arg(work_dir);
+        cmd
+    };
+    let child = command
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr)
@@ -642,15 +743,82 @@ fn schedule_install(
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
-fn schedule_install(
-    _app: &AppHandle,
-    _work_dir: &Path,
-    _target_app: &Path,
-    _new_app: &Path,
-) -> Result<(), String> {
-    Err("当前平台暂不支持自动更新".to_string())
+// Only replace files owned by the portable package. Other files may share this directory.
+#[cfg(target_os = "linux")]
+const UPDATE_SCRIPT: &str = r#"#!/bin/sh
+set -u
+pid=$1
+target=$2
+new=$3
+work=$4
+backup="$work/backup"
+tries=0
+while kill -0 "$pid" 2>/dev/null; do
+    tries=$((tries+1))
+    [ "$tries" -lt 240 ] || exit 1
+    sleep 0.25
+done
+cd "$target" || exit 1
+names="aeroframe-desktop aeroframe-server Sources"
+rollback() {
+    for name in $names; do
+        if [ -e "$backup/$name" ]; then
+            if [ -e "$name" ]; then mv "$name" "$new/$name" || exit 1; fi
+            mv "$backup/$name" "$name" || exit 1
+        fi
+    done
+    ./aeroframe-desktop </dev/null >/dev/null 2>&1 &
+    exit 1
 }
+mkdir "$backup" || exit 1
+for name in $names; do
+    if [ -e "$name" ]; then mv "$name" "$backup/$name" || rollback; fi
+    mv "$new/$name" "$name" || rollback
+done
+./aeroframe-desktop </dev/null >/dev/null 2>&1 &
+child=$!
+sleep 1
+kill -0 "$child" 2>/dev/null || rollback
+rm -rf "$work"
+"#;
+
+#[cfg(windows)]
+const UPDATE_SCRIPT: &str = r#"
+$ProcessId = [int]$env:AF_UPDATE_PID
+$Target = $env:AF_UPDATE_TARGET
+$New = $env:AF_UPDATE_NEW
+$Work = $env:AF_UPDATE_WORK
+$ErrorActionPreference = 'Stop'
+$running = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+if ($running -and !$running.WaitForExit(60000)) { exit 1 }
+$backup = [IO.Directory]::CreateDirectory((Join-Path $Work 'backup')).FullName
+$names = @('aeroframe-desktop.exe','aeroframe-server.exe','Sources')
+$exe = Join-Path $Target $names[0]
+try {
+    foreach ($name in $names) {
+        $old = Join-Path $Target $name
+        if (Test-Path -LiteralPath $old) {
+            Move-Item -LiteralPath $old -Destination $backup
+        }
+        Move-Item -LiteralPath (Join-Path $New $name) -Destination $Target
+    }
+    $child = Start-Process -FilePath $exe -WorkingDirectory $Target -PassThru
+    if ($child.WaitForExit(1000)) { throw 'Application exited during startup' }
+} catch {
+    Write-Warning $_
+    foreach ($name in $names) {
+        $saved = Join-Path $backup $name
+        $dest = Join-Path $Target $name
+        if (Test-Path -LiteralPath $saved) {
+            if (Test-Path -LiteralPath $dest) { Move-Item -LiteralPath $dest -Destination $New }
+            Move-Item -LiteralPath $saved -Destination $Target
+        }
+    }
+    Start-Process -FilePath $exe -WorkingDirectory $Target
+    exit 1
+}
+Remove-Item -LiteralPath $Work -Recurse -Force
+"#;
 
 #[cfg(test)]
 mod tests {
@@ -768,16 +936,54 @@ mod tests {
     }
 
     #[test]
+    fn verifies_size_and_checksum_before_installation() {
+        let temp = UpdateWorkDir::new(&env::temp_dir()).unwrap();
+        let file = temp.path().join("test.zip");
+        fs::write(&file, b"abc").unwrap();
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        verify_update_file(&file, 3, hash).unwrap();
+        assert!(verify_update_file(&file, 4, hash).is_err());
+        fs::write(&file, b"xyz").unwrap();
+        assert!(verify_update_file(&file, 3, hash).is_err());
+    }
+
+    #[test]
+    fn portable_assets_and_rosetta() {
+        for (os, arch, translated, suffix) in [
+            ("macos", "x86_64", true, "macos-arm64.zip"),
+            ("macos", "x86_64", false, "macos-x64.zip"),
+            ("windows", "x86_64", false, "windows-x64.zip"),
+            ("linux", "aarch64", false, "linux-arm64.tar.gz"),
+            ("linux", "x86_64", false, "linux-x64.tar.gz"),
+        ] {
+            assert!(platform_archive(os, arch, translated)
+                .unwrap()
+                .ends_with(suffix));
+        }
+        assert!(platform_archive("linux", "unknown", false).is_none());
+    }
+
+    #[test]
+    fn skips_prerelease_tags_and_accepts_packaged_mac_checksum() {
+        let releases = ["v0.2.0", "v0.3.0-beta.1"].map(|tag| {
+            release(
+                tag,
+                false,
+                false,
+                vec![asset("app.zip", None), asset("app.sha256", None)],
+            )
+        });
+        let update = select_update(releases.into(), &Version::new(0, 1, 0), "app.zip").unwrap();
+        assert_eq!(update.version, Version::new(0, 2, 0));
+    }
+
+    #[test]
     fn platform_asset_name_matches_the_build_architecture() {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         assert_eq!(
             expected_asset_name(),
             Some("AeroFrame-Desktop-macos-arm64.zip")
         );
-        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-        assert_eq!(
-            expected_asset_name(),
-            Some("AeroFrame-Desktop-macos-x64.zip")
-        );
+        assert!(expected_asset_name().is_some());
     }
 }
