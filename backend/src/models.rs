@@ -48,7 +48,7 @@ pub struct CachedMeta {
     pub sort_key: i64,
 }
 
-pub const META_CACHE_SCHEMA_VERSION: u32 = 2;
+pub const META_CACHE_SCHEMA_VERSION: u32 = 3;
 
 /// 文件系统扫描到的照片条目
 #[derive(Clone)]
@@ -262,6 +262,7 @@ pub struct PhotoMeta {
     pub size: u64,
     pub mtime: u64,
     pub exif: ExifData,
+    pub metadata_pending: bool,
     /// 紧凑时间戳 (YYYYMMDDHHMMSS) 用于排序
     pub date_sort_key: i64,
     /// 机号：文件名里读出来的优先，读不出时用图片文字识别的结果

@@ -118,12 +118,24 @@ try {
   const page = await browser.newPage();
   let errors = 0;
   page.on('pageerror', () => errors++);
-  const start = performance.now();
+  await page.evaluateOnNewDocument(() => {
+    function measure() {
+      const img = document.querySelector('#v-img');
+      if (img?.complete && img.naturalWidth && document.querySelector('#loading:not(.show)') &&
+          !document.querySelector('#vspin.show')) {
+        window.viewerReady = Math.round(performance.now());
+      } else requestAnimationFrame(measure);
+    }
+    requestAnimationFrame(measure);
+  });
   await page.goto(url + '/cull/' + encode(largest[0]), { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#loading:not(.show)', { timeout: 90000 });
-  await page.waitForFunction(() => document.querySelector('#v-img')?.naturalWidth > 0);
-  const count = await page.$$eval('.v-film-item', (nodes) => nodes.length);
-  console.log('viewer ready ms', Math.round(performance.now() - start), 'filmstrip', count);
+  await page.waitForFunction(() => window.viewerReady, { timeout: 90000 });
+  const { ready, count, mounted } = await page.evaluate(() => ({
+    ready: window.viewerReady, count: Number(document.querySelector('#vfilmstrip').dataset.count),
+    mounted: document.querySelectorAll('.v-film-item').length,
+  }));
+  assert.ok(count >= largest.length && mounted <= 64);
+  console.log('viewer ready ms', ready, 'filmstrip', count, 'mounted', mounted);
   const durations = [];
   const move = async (forward) => page.evaluate((forward) => {
     const button = document.querySelector(forward ? '#v-next' : '#v-prev');
@@ -132,8 +144,8 @@ try {
     return previous;
   }, forward);
   const forward = await page.evaluate(() => {
-    const photos = [...document.querySelectorAll('.v-film-item')];
-    return photos.findIndex((item) => item.classList.contains('active')) < photos.length / 2;
+    const [position, total] = document.querySelector('#v-counter').textContent.split('/').map(Number);
+    return position <= total / 2;
   });
   const steps = Math.min(100, Math.floor((count - 1) / 2));
   assert.ok(steps > 0, 'A burst of at least three photos is required');

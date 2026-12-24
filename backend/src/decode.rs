@@ -91,6 +91,73 @@ pub(crate) fn decode_jpeg(bytes: &[u8]) -> Option<DynamicImage> {
     ))
 }
 
+// Average pixels directly into the output grid. Adam7 passes visit the same grid
+// in a different order. At 2400² the sums use at most 88 MiB, RGB uses 17 MiB.
+fn png_thumbnail(path: &Path, side: usize) -> Option<DynamicImage> {
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).ok()?));
+    decoder.set_limits(png::Limits {
+        bytes: 64 * 1024 * 1024,
+    });
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().ok()?;
+    let info = reader.info();
+    let (w, h) = (info.width as usize, info.height as usize);
+    if side == 0 || side > 2400 || w.max(h) > 20000 || w * h > 80_000_000 || w.min(h) == 0 {
+        return None;
+    }
+    let edge = w.max(h);
+    let side = side.min(edge);
+    let width = ((w * side + edge / 2) / edge).max(1);
+    let height = ((h * side + edge / 2) / edge).max(1);
+    let channels = reader.output_color_type().0.samples();
+    let mut sums = vec![[0u32; 4]; width * height];
+    let passes: &[(usize, usize, usize, usize)] = if info.interlaced {
+        &[
+            (0, 0, 8, 8),
+            (4, 0, 8, 8),
+            (0, 4, 4, 8),
+            (2, 0, 4, 4),
+            (0, 2, 2, 4),
+            (1, 0, 2, 2),
+            (0, 1, 1, 2),
+        ]
+    } else {
+        &[(0, 0, 1, 1)]
+    };
+    for &(x0, y0, dx, dy) in passes {
+        if x0 >= w {
+            continue;
+        }
+        for y in (y0..h).step_by(dy) {
+            let row = reader.next_row().ok()??;
+            if row.data().len() != (w - x0).div_ceil(dx) * channels {
+                return None;
+            }
+            let base = (y * height / h) * width;
+            for (x, pixel) in (x0..w).step_by(dx).zip(row.data().chunks_exact(channels)) {
+                let bucket = &mut sums[base + x * width / w];
+                let rgb = if channels < 3 {
+                    [pixel[0]; 3]
+                } else {
+                    [pixel[0], pixel[1], pixel[2]]
+                };
+                for c in 0..3 {
+                    bucket[c] += u32::from(rgb[c]);
+                }
+                bucket[3] += 1;
+            }
+        }
+    }
+    reader.finish().ok()?;
+    let image = image::RgbImage::from_fn(width as u32, height as u32, |x, y| {
+        let [r, g, b, n] = sums[y as usize * width + x as usize];
+        image::Rgb([r, g, b].map(|v| ((v + n / 2) / n) as u8))
+    });
+    Some(DynamicImage::ImageRgb8(image))
+}
+
 /// Decode at the nearest supported JPEG scale before the final resize.
 pub(crate) fn resized_jpeg(path: &Path, side: u16, quality: u8) -> Option<Vec<u8>> {
     use image::ImageDecoder;
@@ -113,10 +180,24 @@ pub(crate) fn resized_jpeg(path: &Path, side: u16, quality: u8) -> Option<Vec<u8
             }
         }
     }
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+    {
+        let (width, height) = image::image_dimensions(path).ok()?;
+        if u64::from(width) * u64::from(height) > 16_000_000 {
+            scaled = Some(png_thumbnail(path, side as usize)?);
+        }
+    }
     let img = scaled.or_else(|| open_image(path))?;
     let side = u32::from(side);
     let mut buf = Vec::new();
-    img.thumbnail(side, side)
+    let output = if img.width().max(img.height()) <= side {
+        img
+    } else {
+        img.thumbnail(side, side)
+    };
+    output
         .write_to(
             &mut std::io::Cursor::new(&mut buf),
             image::ImageOutputFormat::Jpeg(quality),
@@ -165,6 +246,21 @@ mod tests {
         let path = std::env::temp_dir().join(format!("pv-size-{}.png", uuid::Uuid::new_v4()));
         image::DynamicImage::new_rgb8(20001, 1).save(&path).unwrap();
         assert!(open_image(&path).is_none());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn streaming_rgba_preserves_area_averages_and_limits() {
+        let path = std::env::temp_dir().join(format!("pv-png-{}.png", uuid::Uuid::new_v4()));
+        image::RgbaImage::from_fn(8, 4, |x, y| {
+            image::Rgba([(x * 10) as u8, (y * 20) as u8, 80, 255])
+        })
+        .save(&path)
+        .unwrap();
+        let img = png_thumbnail(&path, 2).unwrap().to_rgb8();
+        assert_eq!(img.dimensions(), (2, 1));
+        assert_eq!(img.get_pixel(1, 0).0, [55, 30, 80]);
+        assert!(png_thumbnail(&path, 2401).is_none());
         std::fs::remove_file(path).unwrap();
     }
 

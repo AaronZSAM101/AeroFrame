@@ -557,6 +557,7 @@ pub async fn list_photos(q: web::Query<PhotosQuery>, state: web::Data<AppState>)
     // 缓存key = subpath; 当 (mtime, size) 改变时失效。
     // mtime 使用微秒级指纹，避免同一秒内覆盖文件时继续复用旧 EXIF。
     let mut hits = 0usize;
+    let mut pending = vec![true; entries.len()];
     let mut extract_candidates: Vec<(usize, PathBuf, String, u64, u64)> = Vec::new();
     let mut cached: HashMap<usize, (crate::models::ExifData, i64)> =
         HashMap::with_capacity(entries.len());
@@ -570,6 +571,7 @@ pub async fn list_photos(q: web::Query<PhotosQuery>, state: web::Data<AppState>)
                         && c.schema_version == META_CACHE_SCHEMA_VERSION =>
                 {
                     cached.insert(i, (c.exif.clone(), c.sort_key));
+                    pending[i] = false;
                     hits += 1;
                 }
                 Some(c) => {
@@ -621,7 +623,7 @@ pub async fn list_photos(q: web::Query<PhotosQuery>, state: web::Data<AppState>)
     let bg_extract_count = to_extract_batch.len();
 
     if !to_extract_batch.is_empty() {
-        let bg_items = to_extract_batch.clone();
+        let bg_items = to_extract_batch;
         let inflight_items: Vec<(String, u64, u64)> = bg_items
             .iter()
             .map(|(_i, _path, subpath, mtime, size)| (subpath.clone(), *mtime, *size))
@@ -632,8 +634,12 @@ pub async fn list_photos(q: web::Query<PhotosQuery>, state: web::Data<AppState>)
             let results: Result<Vec<(String, CachedMeta)>, _> =
                 tokio::task::spawn_blocking(move || {
                     use rayon::prelude::*;
+                    // Leave CPU time for rendering and image requests during a cold scan.
+                    let workers = rayon::current_num_threads().div_ceil(2).min(4);
+                    let chunk = bg_items.len().div_ceil(workers);
                     bg_items
                         .into_par_iter()
+                        .with_min_len(chunk)
                         .map(|(_i, path, subpath, mtime, size)| {
                             let (mut exif, sort_key) = extract_exif(&path);
                             if exif.image_width.is_none() || exif.image_height.is_none() {
@@ -737,6 +743,7 @@ pub async fn list_photos(q: web::Query<PhotosQuery>, state: web::Data<AppState>)
                 size: e.size,
                 mtime: e.mtime,
                 exif,
+                metadata_pending: pending[i],
                 date_sort_key: sort_key,
                 regs,
                 reg_source,

@@ -1814,6 +1814,7 @@ dependencies = [
  "kamadak-exif",
  "memchr",
  "mime_guess",
+ "png",
  "rawler",
  "rayon",
  "rfd",

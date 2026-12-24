@@ -1,5 +1,5 @@
-use crate::process::BoundedCommand;
 use crate::models::ExifData;
+use crate::process::BoundedCommand;
 use serde_json::Value;
 use std::{path::Path, process::Command};
 
@@ -272,30 +272,169 @@ fn extract_exif_with_exiftool(path: &Path) -> Option<ExifData> {
     has_display_exif(&d).then_some(d)
 }
 
-/// 从图像文件中提取EXIF元数据
-pub fn extract_exif(path: &std::path::Path) -> (ExifData, i64) {
-    let file = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(_) => return (ExifData::default(), 0),
+// CR3 stores the camera, exposure and GPS directories as separate TIFF boxes.
+// Wrap child directories in a root IFD so the shared EXIF reader resolves tag contexts.
+fn cr3_directories(file: &mut std::fs::File) -> Option<Vec<exif::Exif>> {
+    use std::io::Read;
+    let mut prefix = Vec::new();
+    file.take(128 * 1024).read_to_end(&mut prefix).ok()?;
+    if prefix.get(4..12)? != b"ftypcrx " {
+        return None;
+    }
+    let directory = |name: &[u8], pointer: Option<u16>| -> Option<exif::Exif> {
+        let offset = memchr::memmem::find(&prefix, name)?.checked_sub(4)?;
+        let size = u32::from_be_bytes(prefix.get(offset..offset + 4)?.try_into().ok()?) as usize;
+        let mut tiff = prefix.get(offset + 8..offset.checked_add(size)?)?.to_vec();
+        if tiff.get(..4)? != b"II*\0" {
+            return None;
+        }
+        if let Some(tag) = pointer {
+            let original: [u8; 4] = tiff.get(4..8)?.try_into().ok()?;
+            let root = tiff.len() as u32;
+            tiff[4..8].copy_from_slice(&root.to_le_bytes());
+            tiff.extend_from_slice(&1u16.to_le_bytes());
+            tiff.extend_from_slice(&tag.to_le_bytes());
+            tiff.extend_from_slice(&4u16.to_le_bytes());
+            tiff.extend_from_slice(&1u32.to_le_bytes());
+            tiff.extend_from_slice(&original);
+            tiff.extend_from_slice(&0u32.to_le_bytes());
+        }
+        partial_exif(exif::Reader::new().continue_on_error(true).read_raw(tiff))
     };
+    let mut dirs = vec![directory(b"CMT1", None)?, directory(b"CMT2", Some(0x8769))?];
+    dirs.extend(directory(b"CMT4", Some(0x8825)));
+    Some(dirs)
+}
 
-    let exif = match exif::Reader::new()
-        .continue_on_error(true)
-        .read_from_container(&mut std::io::BufReader::new(file))
-    {
-        Ok(e) => e,
-        Err(e) => match e.distill_partial_result(|_warnings| {}) {
-            Ok(partial) => partial,
-            Err(_) => {
-                let fallback = extract_exif_with_exiftool(path).unwrap_or_default();
-                let sort_key = date_to_sort_key(fallback.date_taken.as_deref());
-                return (fallback, sort_key);
+fn partial_exif(result: Result<exif::Exif, exif::Error>) -> Option<exif::Exif> {
+    result.or_else(|e| e.distill_partial_result(|_| {})).ok()
+}
+
+// Read the leading TIFF directories only. Some cameras use a different magic
+// number, or store the EXIF directory inside a JPEG in the RAW container.
+fn raw_directories(
+    path: &Path,
+    file: &mut std::fs::File,
+) -> Option<(Vec<exif::Exif>, Option<(u32, u32)>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    if path.extension()?.eq_ignore_ascii_case("cr3") {
+        return Some((cr3_directories(file)?, None));
+    }
+    let mut data = Vec::new();
+    file.take(1024 * 1024).read_to_end(&mut data).ok()?;
+    let word = |b: &[u8]| -> Option<u32> { Some(u32::from_be_bytes(b.try_into().ok()?)) };
+    if data.starts_with(b"FUJIFILMCCD-RAW ") {
+        let start = word(data.get(84..88)?)? as usize;
+        let exif = partial_exif(
+            exif::Reader::new()
+                .continue_on_error(true)
+                .read_from_container(&mut std::io::Cursor::new(data.get(start..)?)),
+        )?;
+        // RAF crop dimensions are stored as height, width, separately from the preview.
+        let crop = (|| {
+            file.seek(SeekFrom::Start(word(data.get(92..96)?)? as u64))
+                .ok()?;
+            let mut entries = Vec::new();
+            file.take(65536).read_to_end(&mut entries).ok()?;
+            let mut rest = entries.get(4..)?;
+            for _ in 0..word(entries.get(..4)?)?.min(4000) {
+                let tag = u16::from_be_bytes(rest.get(..2)?.try_into().ok()?);
+                let len = u16::from_be_bytes(rest.get(2..4)?.try_into().ok()?) as usize;
+                if tag == 0x111 && len == 4 {
+                    let v = word(rest.get(4..8)?)?;
+                    return Some((v & 0xffff, v >> 16));
+                }
+                rest = rest.get(4 + len..)?;
             }
-        },
+            None
+        })();
+        return Some((vec![exif], crop));
+    }
+    let panasonic = data.starts_with(b"IIU\0");
+    match data.get(..4)? {
+        b"IIRO" | b"IIRS" | b"IIU\0" => data[2..4].copy_from_slice(&[42, 0]),
+        b"MMOR" | b"MMSR" => data[2..4].copy_from_slice(&[0, 42]),
+        b"II*\0" | b"MM\0*" => (),
+        _ => return None,
+    }
+    let read = |data| partial_exif(exif::Reader::new().continue_on_error(true).read_raw(data));
+    let root = read(data.clone())?;
+    let tag = |id| root.get_field(exif::Tag(exif::Context::Tiff, id), exif::In::PRIMARY);
+    let number = |id| tag(id)?.value.get_uint(0);
+    let crop = if panasonic {
+        Some((
+            number(7)?.checked_sub(number(5)?)?,
+            number(6)?.checked_sub(number(4)?)?,
+        ))
+    } else if root
+        .get_field(exif::Tag::PixelXDimension, exif::In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .is_some_and(|w| w >= 400)
+    {
+        None
+    } else {
+        // The first directory of NEF and DNG often describes a tiny thumbnail.
+        let mut largest = None;
+        if let Some(offsets) = tag(0x14a) {
+            for offset in (0..8).filter_map(|i| offsets.value.get_uint(i)) {
+                if offset < 8 || offset as usize >= data.len() {
+                    continue;
+                }
+                let bytes = if root.little_endian() {
+                    offset.to_le_bytes()
+                } else {
+                    offset.to_be_bytes()
+                };
+                data[4..8].copy_from_slice(&bytes);
+                if let Some(dir) = read(data.clone()) {
+                    let value = |key| dir.get_field(key, exif::In::PRIMARY)?.value.get_uint(0);
+                    if let (Some(w), Some(h)) =
+                        (value(exif::Tag::ImageWidth), value(exif::Tag::ImageLength))
+                    {
+                        if crate::full_size::valid_dimensions(w as usize, h as usize)
+                            && largest.is_none_or(|(x, y)| w * h > x * y)
+                        {
+                            largest = Some((w, h));
+                        }
+                    }
+                }
+            }
+        }
+        largest
     };
+    Some((vec![root], crop))
+}
 
-    let get = |tag| exif.get_field(tag, exif::In::PRIMARY);
-    let get_any = |tag| get(tag).or_else(|| exif.fields().find(|f| f.tag == tag));
+pub fn extract_exif(path: &Path) -> (ExifData, i64) {
+    use std::io::Seek;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return (ExifData::default(), 0);
+    };
+    let raw = crate::decode::is_raw(path);
+    let (dirs, raw_shape) = raw
+        .then(|| raw_directories(path, &mut file))
+        .flatten()
+        .filter(|(dirs, _)| {
+            dirs.iter().any(|e| {
+                e.get_field(exif::Tag::Model, exif::In::PRIMARY).is_some()
+                    && e.get_field(exif::Tag::DateTimeOriginal, exif::In::PRIMARY)
+                        .is_some()
+            }) || dirs.len() > 1
+        })
+        .unwrap_or_else(|| {
+            let _ = file.rewind();
+            let exif = partial_exif(
+                exif::Reader::new()
+                    .continue_on_error(true)
+                    .read_from_container(&mut std::io::BufReader::new(file)),
+            );
+            (exif.into_iter().collect(), None)
+        });
+    let get_any = |tag| {
+        dirs.iter()
+            .find_map(|e| e.get_field(tag, exif::In::PRIMARY))
+            .or_else(|| dirs.iter().flat_map(|e| e.fields()).find(|f| f.tag == tag))
+    };
     // 移除null字节和周围的引号/空格
     let clean = |s: String| -> String {
         s.chars()
@@ -313,6 +452,15 @@ pub fn extract_exif(path: &std::path::Path) -> (ExifData, i64) {
     d.software = get_str(exif::Tag::Software);
     d.lens_model = get_str(exif::Tag::LensModel).or_else(|| get_str(exif::Tag::LensSpecification));
     d.iso = get_str(exif::Tag::PhotographicSensitivity);
+    if d.iso.is_none()
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rw2"))
+    {
+        d.iso = get_any(exif::Tag(exif::Context::Tiff, 0x17))
+            .and_then(|f| f.value.get_uint(0))
+            .map(|value| value.to_string());
+    }
 
     // 曝光时间 → "1/250s" or "2s"
     if let Some(f) = get_any(exif::Tag::ExposureTime) {
@@ -360,8 +508,25 @@ pub fn extract_exif(path: &std::path::Path) -> (ExifData, i64) {
             _ => None,
         }
     }
-    d.image_width = get_any(exif::Tag::PixelXDimension).and_then(read_u32);
-    d.image_height = get_any(exif::Tag::PixelYDimension).and_then(read_u32);
+    d.image_width = get_any(exif::Tag::PixelXDimension)
+        .or_else(|| get_any(exif::Tag::ImageWidth))
+        .and_then(read_u32);
+    d.image_height = get_any(exif::Tag::PixelYDimension)
+        .or_else(|| get_any(exif::Tag::ImageLength))
+        .and_then(read_u32);
+
+    if let Some((w, h)) =
+        raw_shape.filter(|&(w, h)| crate::full_size::valid_dimensions(w as usize, h as usize))
+    {
+        if d.image_width.unwrap_or_default() <= w {
+            d.image_width = Some(w);
+            d.image_height = Some(h);
+        }
+    }
+    if raw && d.image_width.is_some_and(|w| w < 400) {
+        d.image_width = None;
+        d.image_height = None;
+    }
 
     // GPS
     d.gps_lat_ref = get_str(exif::Tag::GPSLatitudeRef);
@@ -422,8 +587,7 @@ pub fn extract_exif(path: &std::path::Path) -> (ExifData, i64) {
             let sort_key = date_to_sort_key(fallback.date_taken.as_deref());
             return (fallback, sort_key);
         }
-    }
-    if d.focal_length_35mm.is_none() {
+    } else if d.focal_length_35mm.is_none() {
         if let Some(fallback) = extract_exif_with_exiftool(path) {
             d.focal_length_35mm = fallback.focal_length_35mm;
         }
@@ -452,6 +616,11 @@ pub fn date_to_sort_key(s: Option<&str>) -> i64 {
 /// ExifTool 的可选功能在进程启动后首次探测时确定。
 pub fn exiftool_available() -> bool {
     static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *AVAILABLE.get_or_init(|| std::process::Command::new("exiftool").arg("-ver").bounded_output()
-        .map(|output| output.status.success()).unwrap_or(false))
+    *AVAILABLE.get_or_init(|| {
+        std::process::Command::new("exiftool")
+            .arg("-ver")
+            .bounded_output()
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+    })
 }
