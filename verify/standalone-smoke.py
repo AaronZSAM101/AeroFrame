@@ -43,10 +43,6 @@ with tempfile.TemporaryDirectory(prefix='aeroframe-smoke-') as work:
         for binary in (exe, contents / 'MacOS' / info['CFBundleExecutable']):
             architectures = subprocess.check_output(['lipo', '-archs', str(binary)], text=True).split()
             assert architectures == [expected_arch], f'{binary.name}: expected {expected_arch}, got {architectures}'
-    sources = contents / 'Resources/Sources' if app_bundle.exists() else root / 'Sources'
-    assert (sources / 'rawler-0.8.0.crate').is_file()
-    assert (sources / 'licenses/rawler-LGPL-2.1.txt').is_file()
-    assert (sources / 'AeroFrame-source.tar.gz').is_file()
     if os.name == 'nt':
         extract_icons = ctypes.windll.shell32.ExtractIconExW
         extract_icons.argtypes = [ctypes.c_wchar_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]

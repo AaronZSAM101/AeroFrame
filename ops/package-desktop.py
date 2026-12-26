@@ -1,12 +1,12 @@
-"""Package native desktop builds with their sidecar and corresponding sources."""
-import shutil
+"""Package native desktop builds for distribution."""
+import tarfile
+import zipfile
 import argparse
 import hashlib
 from pathlib import Path
 import plistlib
 import subprocess
 import tempfile
-import sys
 
 root = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser()
@@ -20,18 +20,18 @@ if 'apple-darwin' not in args.target:
     output.mkdir(exist_ok=True)
     windows = 'windows' in args.target
     suffix = '.exe' if windows else ''
-    with tempfile.TemporaryDirectory() as work:
-        stage = Path(work) / 'AeroFrame'
-        stage.mkdir()
-        for name in ('aeroframe-desktop', 'aeroframe-server'):
-            shutil.copy2(release / (name + suffix), stage)
-        subprocess.run([sys.executable, str(root / 'ops/bundle-sources.py'), str(stage / 'Sources')], check=True)
-        archive = Path(shutil.make_archive(str(output / f'AeroFrame-Desktop-{args.label}'),
-                                           'zip' if windows else 'gztar', work, stage.name))
+    binary = release / ('aeroframe-desktop' + suffix)
+    archive = output / (f'AeroFrame-Portable-{args.label}' + ('.zip' if windows else '.tar.gz'))
+    if windows:
+        with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as bundle:
+            bundle.write(binary, 'AeroFrame.exe')
+    else:
+        with tarfile.open(archive, 'w:gz') as bundle:
+            bundle.add(binary, arcname='AeroFrame')
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     archive.with_name(archive.name + '.sha256').write_text(f'{digest}  {archive.name}\n')
     print(archive)
-    sys.exit(0)
+    raise SystemExit(0)
 
 app = root / 'desktop' / 'src-tauri' / 'target' / args.target / 'release' / 'bundle' / 'macos' / 'AeroFrame Desktop.app'
 contents = app / 'Contents'
@@ -49,7 +49,7 @@ for binary in (executable, sidecar):
     if architectures != [arch]:
         raise SystemExit(f'{binary.name}: expected {arch}, got {architectures}')
 
-subprocess.run([sys.executable, str(root / 'ops/bundle-sources.py'), str(contents / 'Resources/Sources')], check=True)
+import dmgbuild  # macOS build dependency, see ops/requirements-dmg.txt
 
 # Ad-hoc signing lets macOS validate the bundle after a download without
 # requiring an Apple Developer certificate or notarization.
@@ -68,21 +68,16 @@ with tempfile.TemporaryDirectory(prefix='aeroframe-desktop-package-') as work:
         ['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', str(staged), str(archive)],
         check=True,
     )
-    # A DMG with the app and an Applications shortcut supports drag-to-install.
-    (work_dir / 'Applications').symlink_to('/Applications')
-    subprocess.run(
-        [
-            'hdiutil', 'create',
-            '-volname', 'AeroFrame Desktop',
-            '-srcfolder', str(work_dir),
-            '-ov',
-            '-format', 'UDZO',
-            '-fs', 'HFS+',
-            '-imagekey', 'zlib-level=9',
-            str(dmg),
-        ],
-        check=True,
-    )
+    dmgbuild.build_dmg(str(dmg), 'AeroFrame Desktop', settings={
+        'format': 'UDZO',
+        'files': [str(staged)],
+        'symlinks': {'Applications': '/Applications'},
+        'background': str(root / 'ops/installer.tiff'),
+        'window_rect': ((160, 140), (660, 392)),
+        'icon_locations': {app.name: (166, 205), 'Applications': (494, 205)},
+        'icon_size': 96,
+        'text_size': 13,
+    })
 checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
 archive.with_suffix('.sha256').write_text(f'{checksum}  {archive.name}\n', encoding='utf-8')
 checksum = hashlib.sha256(dmg.read_bytes()).hexdigest()

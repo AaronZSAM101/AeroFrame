@@ -6,7 +6,6 @@ import plistlib
 import shutil
 import subprocess
 import tempfile
-import sys
 import zipfile
 
 parser = argparse.ArgumentParser()
@@ -43,7 +42,6 @@ with tempfile.TemporaryDirectory(prefix='aeroframe-package-') as work:
                 'CFBundleShortVersionString': '0.0.0', 'CFBundleVersion': '1',
                 'LSMinimumSystemVersion': '11.0', 'NSHighResolutionCapable': True,
             }, file)
-        subprocess.run([sys.executable, 'ops/bundle-sources.py', str(resources / 'Sources')], check=True)
         (contents / 'PkgInfo').write_bytes(b'APPL????')
         subprocess.run(['codesign', '--force', '--sign', '-', str(app)], check=True)
         # ditto preserves application executable permissions and macOS bundle metadata.
@@ -53,13 +51,8 @@ with tempfile.TemporaryDirectory(prefix='aeroframe-package-') as work:
             shutil.rmtree(destination)
         shutil.copytree(app, destination)
     else:
-        sources = root / 'Sources'
-        subprocess.run([sys.executable, 'ops/bundle-sources.py', str(sources)], check=True)
         with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as bundle:
             bundle.write(source, 'AeroFrame.exe' if windows else 'AeroFrame')
-            for path in sources.rglob('*'):
-                if path.is_file():
-                    bundle.write(path, str(path.relative_to(root)))
 checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
 archive.with_suffix('.sha256').write_text(f'{checksum}  {archive.name}\n', encoding='utf-8')
 print(archive)

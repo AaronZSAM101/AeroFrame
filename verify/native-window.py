@@ -13,12 +13,12 @@ import urllib.request
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     shutil.unpack_archive(sys.argv[1], work)
-    app = root / 'AeroFrame'
-    assert (app / 'Sources/AeroFrame-source.tar.gz').is_file()
     windows = sys.platform == 'win32'
+    exe = root / ('AeroFrame.exe' if windows else 'AeroFrame')
+    assert list(root.iterdir()) == [exe], 'portable archive must contain only the executable'
     log = root / ('AeroFrame/logs/app.log' if windows else 'aeroframe/app.log')
-    env = dict(os.environ, LOCALAPPDATA=work, XDG_STATE_HOME=work, AEROFRAME_DATA_DIR=str(root / 'data'))
-    proc = subprocess.Popen([app / ('aeroframe-desktop.exe' if windows else 'aeroframe-desktop')], env=env)
+    env = dict(os.environ, LOCALAPPDATA=work, XDG_DATA_HOME=work, XDG_STATE_HOME=work, AEROFRAME_DATA_DIR=str(root / 'data'))
+    proc = subprocess.Popen([exe], env=env)
     try:
         for _ in range(300):
             trace = log.read_text(errors='replace') if log.exists() else ''

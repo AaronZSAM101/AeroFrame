@@ -570,9 +570,9 @@ fn platform_archive(os: &str, arch: &str, translated: bool) -> Option<&'static s
     match (os, arch) {
         ("macos", "x86_64") if !translated => Some("AeroFrame-Desktop-macos-x64.zip"),
         ("macos", "aarch64" | "x86_64") => Some("AeroFrame-Desktop-macos-arm64.zip"),
-        ("windows", "x86_64") => Some("AeroFrame-Desktop-windows-x64.zip"),
-        ("linux", "x86_64") => Some("AeroFrame-Desktop-linux-x64.tar.gz"),
-        ("linux", "aarch64") => Some("AeroFrame-Desktop-linux-arm64.tar.gz"),
+        ("windows", "x86_64") => Some("AeroFrame-Portable-windows-x64.zip"),
+        ("linux", "x86_64") => Some("AeroFrame-Portable-linux-x64.tar.gz"),
+        ("linux", "aarch64") => Some("AeroFrame-Portable-linux-arm64.tar.gz"),
         _ => None,
     }
 }
@@ -606,9 +606,7 @@ fn current_app_bundle() -> Option<PathBuf> {
     let exe = env::current_exe().ok()?;
     let dir = exe.parent()?;
     let ext = env::consts::EXE_SUFFIX;
-    (exe.file_name()?.to_str()? == format!("aeroframe-desktop{ext}")
-        && dir.join(format!("aeroframe-server{ext}")).is_file())
-    .then(|| dir.to_owned())
+    (exe.file_name()?.to_str()? == format!("AeroFrame{ext}")).then(|| dir.to_owned())
 }
 
 #[cfg(target_os = "macos")]
@@ -675,22 +673,17 @@ fn extract_update(
         use std::os::windows::process::CommandExt;
         unpack.creation_flags(0x08000000);
     }
+    let name = format!("AeroFrame{}", env::consts::EXE_SUFFIX);
     let status = unpack
         .arg("-xf")
         .arg(archive)
         .arg("-C")
         .arg(work_dir)
-        .arg("AeroFrame")
+        .arg(&name)
         .status()
         .map_err(|e| format!("无法启动 tar 解压更新：{e}"))?;
-    let dir = work_dir.join("AeroFrame");
-    let ext = env::consts::EXE_SUFFIX;
-    if !status.success()
-        || !dir.join("Sources/AeroFrame-source.tar.gz").is_file()
-        || !["aeroframe-desktop", "aeroframe-server"]
-            .iter()
-            .all(|name| dir.join(format!("{name}{ext}")).is_file())
-    {
+    let dir = work_dir.to_owned();
+    if !status.success() || !dir.join(name).is_file() {
         return Err("更新包内容不完整".into());
     }
     Ok(dir)
@@ -759,7 +752,7 @@ while kill -0 "$pid" 2>/dev/null; do
     sleep 0.25
 done
 cd "$target" || exit 1
-names="aeroframe-desktop aeroframe-server Sources"
+names="AeroFrame"
 rollback() {
     for name in $names; do
         if [ -e "$backup/$name" ]; then
@@ -767,7 +760,7 @@ rollback() {
             mv "$backup/$name" "$name" || exit 1
         fi
     done
-    ./aeroframe-desktop </dev/null >/dev/null 2>&1 &
+    ./AeroFrame </dev/null >/dev/null 2>&1 &
     exit 1
 }
 mkdir "$backup" || exit 1
@@ -775,7 +768,7 @@ for name in $names; do
     if [ -e "$name" ]; then mv "$name" "$backup/$name" || rollback; fi
     mv "$new/$name" "$name" || rollback
 done
-./aeroframe-desktop </dev/null >/dev/null 2>&1 &
+./AeroFrame </dev/null >/dev/null 2>&1 &
 child=$!
 sleep 1
 kill -0 "$child" 2>/dev/null || rollback
@@ -792,7 +785,7 @@ $ErrorActionPreference = 'Stop'
 $running = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
 if ($running -and !$running.WaitForExit(60000)) { exit 1 }
 $backup = [IO.Directory]::CreateDirectory((Join-Path $Work 'backup')).FullName
-$names = @('aeroframe-desktop.exe','aeroframe-server.exe','Sources')
+$names = @('AeroFrame.exe')
 $exe = Join-Path $Target $names[0]
 try {
     foreach ($name in $names) {
