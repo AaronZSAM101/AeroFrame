@@ -75,6 +75,13 @@ pub fn aspect_milli(img: &image::DynamicImage) -> u32 {
 }
 
 pub fn is_supported_image(path: &Path) -> bool {
+    // 扫描与直链读取共用这道防线：AppleDouble 之类元数据文件常带和照片一样的扩展名
+    if path
+        .file_name()
+        .is_some_and(|name| crate::paths::is_metadata_component(&name.to_string_lossy()))
+    {
+        return false;
+    }
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -454,6 +461,65 @@ mod tests {
 
         assert_eq!(subpaths(&outcome), vec!["keep/ok.jpg"]);
         assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    }
+
+    #[test]
+    fn scan_skips_macos_metadata_files_and_directories() {
+        let tmp = TempDir::new();
+        touch(&tmp.0, "keep.jpg");
+        touch(&tmp.0, "._keep.jpg");            // 跟着真照片的 AppleDouble
+        touch(&tmp.0, "._keep.CR3");            // RAW 后缀同样要排掉
+        touch(&tmp.0, "__MACOSX/._keep.jpg");   // 压缩包解出的元数据目录
+        touch(&tmp.0, ".AppleDouble/._keep.png");
+        touch(&tmp.0, ".DS_Store");
+        touch(&tmp.0, "keep/.DS_Store");
+        touch(&tmp.0, "._hidden/x.jpg");        // ._ 开头的目录也不进入
+
+        let outcome = collect_photo_entries(tmp.0.clone(), None);
+
+        assert_eq!(subpaths(&outcome), vec!["keep.jpg"]);
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        assert!(!outcome.truncated);
+        // 元数据目录同样不出现在目录筛选里
+        assert_eq!(collect_photo_folders(tmp.0.clone()), vec!["keep".to_string()]);
+    }
+
+    #[test]
+    fn scan_skips_nas_thumbnail_caches_and_recycle_bins() {
+        let tmp = TempDir::new();
+        touch(&tmp.0, "keep.jpg");
+        // 群晖 @eaDir 里是真 JPEG 缩略图，@* 已挡住目录；这里再放一份散落的
+        touch(&tmp.0, "@eaDir/IMG_0001.JPG/SYNOPHOTO_THUMB_M.jpg");
+        touch(&tmp.0, "SYNOPHOTO_THUMB_XL.jpg");
+        // QNAP 缩略图目录的各种拼写，里面也是真 .jpg
+        touch(&tmp.0, "@__thumb/default2026-01-30 21.52.27.jpg");
+        touch(&tmp.0, ".@__thumb/s1002026-01-30 21.52.27.jpg");
+        touch(&tmp.0, "01.@__thumbnail/s8002026-01-30 21.52.27.jpg");
+        // 其他平台的缓存与回收站，可能含原始 .jpg/.png
+        touch(&tmp.0, ".thumbnails/normal/0123456789abcdef.png");
+        touch(&tmp.0, "$RECYCLE.BIN/S-1-5-21/old.jpg");
+        touch(&tmp.0, "#recycle/old.jpg");
+        touch(&tmp.0, ".Trash-1000/files/old.jpg");
+        touch(&tmp.0, "System Volume Information/old.png");
+
+        let outcome = collect_photo_entries(tmp.0.clone(), None);
+
+        assert_eq!(subpaths(&outcome), vec!["keep.jpg"]);
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        // 目录筛选里也不该出现这些缓存目录
+        assert_eq!(collect_photo_folders(tmp.0.clone()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn supported_image_rejects_metadata_names() {
+        assert!(!is_supported_image(Path::new("Album/._IMG_1234.JPG")));
+        assert!(!is_supported_image(Path::new("Album/._IMG_1234.CR3")));
+        assert!(!is_supported_image(Path::new("Album/.DS_Store")));
+        assert!(!is_supported_image(Path::new("Album/SYNOPHOTO_THUMB_M.jpg")));
+        assert!(!is_supported_image(Path::new("Album/.IMG_1234.JPG.icloud")));
+        assert!(is_supported_image(Path::new("Album/IMG_1234.JPG")));
+        assert!(is_supported_image(Path::new("Album/IMG_1234.CR3")));
+        assert!(is_supported_image(Path::new("Album/default2026-01-30 21.52.27.jpg")));
     }
 
     #[test]

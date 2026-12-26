@@ -3,7 +3,8 @@
 //! 这里不把 `canonicalize` 当前置条件：它只跟随链接给出最终位置，既分不清中间某个
 //! 组件是不是符号链接，也无法阻止检查与读取之间的替换。实际策略是：
 //! 1. 只接受纯普通组件的相对路径，拒绝 `..`、根路径；
-//! 2. 拒绝访问 `.photo_viewer`、`.trash`、`@*` 这些保留目录；
+//! 2. 拒绝访问 `.photo_viewer`、`.trash`、`@*` 这些保留目录，以及 macOS/SMB 上的
+//!    `._*` AppleDouble 元数据文件与卷级元数据目录；
 //! 3. 逐级 `symlink_metadata`，路径里出现任何符号链接即拒绝；
 //! 4. 末端必须是普通文件（不打开 FIFO/设备，避免读请求被挂住）；
 //! 5. 再 canonicalize 已存在的父目录，确认仍在照片库根内（覆盖根目录自身是链接、
@@ -30,11 +31,79 @@ pub enum PathError {
     NotFound,
 }
 
-/// 扫描器与读写接口共用的保留目录规则。
+/// 各平台 / 文件系统 / 图库软件自动生成的隐藏名字（全小写，精确匹配）。
+///
+/// 只收确证由系统或软件生成的名字，不按「点开头 = 隐藏」一刀切，避免误杀用户照片。
+/// 扫描器按扩展名收文件，所以这里既挡「带图片后缀的元数据文件」，也挡「缩略图缓存
+/// 目录」——后者里的 `.jpg` 是真实 JPEG 字节，混进图库就是一批看起来正常的假照片
+/// （群晖 `@eaDir/<原名>/SYNOPHOTO_THUMB_*.jpg`、QNAP `@__thumb/*.jpg` 尤其典型）。
+const METADATA_NAMES: &[&str] = &[
+    // macOS / AFP / SMB：Finder、Spotlight、Time Machine 与卷级元数据
+    ".ds_store", ".localized", ".appledouble", "__macosx", ".appledb", ".appledesktop",
+    ".documentrevisions-v100", ".fseventsd", ".spotlight-v100", ".temporaryitems",
+    ".trashes", ".volumeicon.icns", ".apdisk", ".lsoverride", ".hotfiles.btree", ".vol",
+    ".file", ".fbcindex", ".fbcsemaphorefile", ".fbclockfolder",
+    ".com.apple.timemachine.donotpresent", ".com.apple.timemachine.supported",
+    ".pkinstallsandboxmanager", ".pkinstallsandboxmanager-systemsoftware",
+    "network trash folder", "temporary items",
+    // Windows：缩略图缓存、文件夹配置、卷回收站与系统卷信息
+    "thumbs.db", "ehthumbs.db", "ehthumbs_vista.db", "desktop.ini",
+    "$recycle.bin", "system volume information",
+    // Linux / freedesktop：KDE 目录配置、缩略图缓存、fsck 恢复目录
+    ".directory", ".thumbnails", "lost+found",
+    // NAS：群晖回收站、QNAP 系统隐藏目录（HBS 3 的排除列表）
+    "#recycle", ".streams", ".@upload_cache", ".@__qini",
+    // 云同步 / 照片软件：Dropbox、Android、Adobe Bridge、Picasa
+    ".dropbox", ".dropbox.cache", ".dropbox.attr", ".nomedia",
+    ".bridgecache", ".bridgecachet", ".bridgelabelsandratings", ".picasa.ini",
+];
+
+/// 系统生成的元数据名字：扫描器与读写接口共用，命中即不当作照片。
+///
+/// `._<原名>` 是 AppleDouble 资源分叉文件，在网络盘、NAS 和解压后的 `__MACOSX` 里
+/// 常与照片并列出现，连扩展名都和原片一致（例如 `._IMG_1234.JPG`）。只按扩展名
+/// 判断会把它们当成真照片，而它们又解不出图像，于是画廊里多出一批假照片。
+/// 这套规则同时覆盖其他文件系统的同类产物（见 `METADATA_NAMES` 与下面的模式判断）。
+pub fn is_metadata_component(name: &str) -> bool {
+    // 大小写折叠：Windows / SMB 共享上会出现 `.DS_Store` 之外的大小写变体
+    let folded = name.to_ascii_lowercase();
+    let name = folded.as_str();
+
+    // macOS AppleDouble 资源分叉：扩展名与原片完全相同，是最主要的一类假照片
+    if name.starts_with("._") || METADATA_NAMES.contains(&name) {
+        return true;
+    }
+    // macOS 自定义文件夹图标：名字实际是 `Icon\r`（回车符），Finder 中隐藏
+    if name.strip_suffix('\r') == Some("icon") {
+        return true;
+    }
+    // QNAP 缩略图缓存：@__thumb / @thumbnail 有 `.@__thumb`、`01.@__thumbnail`、
+    // `*.@__thumb` 等变体；纯 `@` 开头已由 is_reserved_component 的 `@*` 覆盖
+    if name.contains("@__thumb") || name.contains("@thumbnail") || name.starts_with(".@") {
+        return true;
+    }
+    // 群晖 Photo Station 的缩略图/预览是真 JPEG，被单独拷到照片根时也要排除
+    if name.starts_with("synophoto_") {
+        return true;
+    }
+    // freedesktop 回收站 `.Trash-<uid>`、macOS 卷标签、QNAP 上传临时项
+    if name.starts_with(".trash-")
+        || name.starts_with(".disk_label")
+        || name.starts_with(".wfm_upload")
+        || name.contains("_qtmp_")
+    {
+        return true;
+    }
+    // iCloud Drive 仅在线文件的占位符：`.<原名>.icloud`，内容只是 plist
+    name.ends_with(".icloud")
+}
+
+/// 扫描器与读写接口共用的保留名字规则（应用保留目录 + 系统元数据）。
 pub fn is_reserved_component(name: &str) -> bool {
     let folded;
     let name = if cfg!(windows) { folded = name.to_ascii_lowercase(); folded.as_str() } else { name };
-    name == cache_paths::STATE_DIR_NAME
+    is_metadata_component(name)
+        || name == cache_paths::STATE_DIR_NAME
         || name.starts_with(".photo_viewer_")
         || name == TRASH_DIR_NAME
         || name.starts_with('@')
@@ -233,6 +302,64 @@ mod tests {
         assert!(!is_user_rel_path("Alpha/.photo_viewer/meta.json"));
         assert!(!is_user_rel_path(".trash/0123456789abcdef0123456789abcdef"));
         assert!(!is_user_rel_path("@eaDir/thumb.jpg"));
+    }
+
+    #[test]
+    fn macos_metadata_names_are_reserved_everywhere() {
+        for name in [
+            "._IMG_1234.JPG",
+            "._hidden",
+            "__MACOSX",
+            ".AppleDouble",
+            ".DS_Store",
+            ".apdisk",
+        ] {
+            assert!(is_metadata_component(name), "{name}");
+            assert!(is_reserved_component(name), "{name}");
+            assert!(!is_user_rel_path(name), "{name}");
+            assert!(!is_user_rel_path(&format!("Album/{name}")), "{name}");
+            assert!(!is_user_rel_path(&format!("Album/{name}/x.jpg")), "{name}");
+        }
+        assert!(!is_metadata_component("IMG_1234.JPG"));
+        assert!(is_user_rel_path("Album/IMG_1234.JPG"));
+    }
+
+    #[test]
+    fn metadata_names_cover_other_filesystems_and_nas_caches() {
+        let names = [
+            // macOS / AFP
+            "._IMG_1234.JPG", ".DS_Store", "__MACOSX", ".AppleDouble", ".Spotlight-V100",
+            ".fseventsd", ".Trashes", ".apdisk", ".LSOverride", "Icon\r",
+            // Windows
+            "Thumbs.db", "ehthumbs_vista.db", "desktop.ini", "$RECYCLE.BIN",
+            "System Volume Information",
+            // Linux / freedesktop
+            ".directory", ".thumbnails", "lost+found", ".Trash-1000",
+            // 群晖（@eaDir 本身已由 @* 覆盖）与 QNAP 缩略图缓存
+            "#recycle", "SYNOPHOTO_THUMB_XL.jpg", ".@__thumb", "@__thumb",
+            "01.@__thumbnail", ".@__qini", ".@upload_cache", ".streams",
+            // 云同步 / 照片软件
+            ".dropbox.cache", ".nomedia", ".BridgeCache", ".picasa.ini",
+            ".IMG_1234.JPG.icloud",
+        ];
+        for name in names {
+            assert!(is_metadata_component(name), "{name}");
+            assert!(is_reserved_component(name), "{name}");
+            assert!(!is_user_rel_path(&format!("Album/{name}")), "{name}");
+        }
+    }
+
+    #[test]
+    fn ordinary_names_are_not_treated_as_metadata() {
+        // 不按「点开头 = 隐藏」一刀切，也不按常见缩略图尺寸前缀猜测
+        for name in [
+            "IMG_1234.JPG", "DSC_0001.NEF", "Photo 2026.jpg", ".hidden.jpg",
+            "default2026-01-30 21.52.27.jpg", "s1002026-01-30 21.52.27.jpg",
+        ] {
+            assert!(!is_metadata_component(name), "{name}");
+            assert!(!is_reserved_component(name), "{name}");
+            assert!(is_user_rel_path(&format!("Album/{name}")), "{name}");
+        }
     }
 
     #[tokio::test]
