@@ -70,7 +70,7 @@ export function BulkMoveModal({ open, photos, selected, onClose, onStaged }: Bul
         }
         dispatch(clearSelection());
         onStaged();
-        message.success('已加入分批（移动）');
+        message.success('已加入待处理（移动）');
         onClose();
       } catch (error) {
         message.error(`批量移动失败: ${errorText(error)}`);

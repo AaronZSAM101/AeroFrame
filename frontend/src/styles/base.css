@@ -215,7 +215,7 @@ body{
 .spinner{width:32px;height:32px;border:2px solid var(--border2);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 
-.stats,.folder-toggle,.folder-name,.folder-count,.badge,.card-name,.card-date,.card-meta,#v-name,#v-counter,#v-staged-pill,.chart-panel,.rk,.rv,.shortcut-keys kbd,.shortcut-hint,.staged-item,.trash-item,.exif-field span{font-weight:var(--mono-weight)}
+.stats,.folder-toggle,.folder-name,.folder-count,.badge,.card-name,.card-date,.card-meta,#v-name,#v-counter,#v-staged-pill,.chart-panel,.rk,.rv,.shortcut-keys kbd,.shortcut-hint,.exif-field span{font-weight:var(--mono-weight)}
 
 /* ── antd tweaks ───────────────────────────────────────────────────────── */
 .app-header .ant-btn{font-family:var(--sans);font-weight:var(--ui-weight)}
@@ -243,25 +243,6 @@ body{
 .modal-field-label{font-size:11px;color:var(--muted);font-family:var(--mono);margin-bottom:4px;display:block}
 .modal-field{margin-bottom:12px}
 .modal-field select{width:100%;background:var(--surface2);border:1px solid var(--border2);color:var(--text);border-radius:4px;padding:6px 8px;font-size:12px}
-.staged-list,.trash-list{display:flex;flex-direction:column;gap:8px;max-height:56vh;overflow-y:auto}
-.staged-item,.trash-item{
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  gap:8px;
-  padding:8px;
-  background:var(--surface2);
-  border:1px solid var(--border2);
-  border-radius:4px;
-  font-family:var(--mono);
-  font-size:11px;
-  margin-bottom:0;
-}
-.staged-item-info{flex:1;min-width:0;word-break:break-all}
-.staged-item-actions,.trash-item-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}
-.staged-item-actions button,.trash-item-actions button{padding:3px 8px;font-size:10px;background:var(--surface);border:1px solid var(--border2);color:var(--text);border-radius:3px;cursor:pointer}
-.staged-item-actions button:hover,.trash-item-actions button:hover{border-color:var(--accent)}
-.trash-item-name{flex:1;min-width:0;color:var(--accent2);word-break:break-all}
 .empty-note{color:var(--muted);font-size:12px}
 
 /* ── Shortcuts modal ──────────────────────────────────────────────────── */

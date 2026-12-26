@@ -42,7 +42,7 @@ interface FieldSpec {
   numeric?: boolean;
 }
 
-const FIELDS: FieldSpec[] = [
+export const FIELDS: FieldSpec[] = [
   { key: 'make', label: '品牌' },
   { key: 'model', label: '型号' },
   { key: 'lens_model', label: '镜头' },
@@ -135,11 +135,11 @@ export function ExifEditModal({ open, src, photo, onClose, onStaged }: ExifEditM
 
     try {
       await StageApi.stage({ kind: 'exif', src, exif });
-      message.success('已加入分批（EXIF）');
+      message.success('已加入待处理（EXIF）');
       onClose();
       onStaged();
     } catch (error) {
-      message.error(`加入 EXIF 分批失败: ${errorText(error)}`);
+      message.error(`添加 EXIF 操作失败: ${errorText(error)}`);
     }
   };
 
@@ -151,7 +151,7 @@ export function ExifEditModal({ open, src, photo, onClose, onStaged }: ExifEditM
       width={760}
       footer={[
         <Button key="cancel" onClick={onClose}>取消</Button>,
-        <Button key="ok" disabled={readOnly || !exiftoolAvailable} type="primary" onClick={commit}>加入分批</Button>,
+        <Button key="ok" disabled={readOnly || !exiftoolAvailable} type="primary" onClick={commit}>加入待处理</Button>,
       ]}
       destroyOnHidden
     >

@@ -216,6 +216,7 @@ async fn initialize_workspace(
         preview_cache: Arc::new(RwLock::new(HashMap::new())),
         full_size_cache: Arc::new(tokio::sync::Mutex::new(Default::default())),
         raw_jobs: Arc::new(std::sync::Mutex::new(Default::default())),
+        stage_completed: Default::default(),
         staged_ops: Arc::new(RwLock::new(Vec::new())),
         meta_cache: Arc::new(RwLock::new(HashMap::new())),
         meta_extract_inflight: Arc::new(RwLock::new(HashMap::new())),
@@ -499,9 +500,15 @@ fn configure_workspace_routes(cfg: &mut web::ServiceConfig) {
         .service(web::resource("/api/stage").route(web::post().to(file_ops::stage_op)))
         .service(web::resource("/api/stage/list").route(web::get().to(file_ops::list_stage)))
         .service(web::resource("/api/stage/clear").route(web::post().to(file_ops::clear_stage)))
-        .service(web::resource("/api/stage/apply").route(web::post().to(file_ops::apply_stage)))
+        .service(web::resource("/api/stage/apply").route(web::post().to(file_ops::apply_reviewed)))
         .service(
             web::resource("/api/stage/remove/{id}").route(web::post().to(file_ops::remove_staged)),
+        )
+        .service(
+            web::resource("/api/stage/progress").route(web::get().to(file_ops::stage_progress)),
+        )
+        .service(
+            web::resource("/api/trash/image/{name}").route(web::get().to(file_ops::trash_image)),
         )
         .service(web::resource("/api/trash/list").route(web::get().to(file_ops::list_trash)))
         .service(web::resource("/api/hash/{subpath:.*}").route(web::get().to(hash::hash_file)))

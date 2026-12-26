@@ -21,12 +21,12 @@ export function useFullSizeSource(
   const key = photo && isRawPhoto(photo) ? fullSizeUrl(photo) : '';
   const forceRaw = !!key && rawKey === key;
   const quick = photo ? viewerUrl(photo, 1440) : undefined;
-  const detail = key && photo && !enabled && side > 1440 ? viewerUrl(photo, side) : undefined;
+  const detail = key && photo && side > 1440 ? viewerUrl(photo, side) : undefined;
   const [shown, setShown] = useState<{ url: string; edge: number } | null>(null);
   const [upgraded, setUpgraded] = useState<string>();
   // Draw the fast preview immediately. Only resize a larger JPEG once navigation settles.
   useEffect(() => {
-    if (!detail || detail === upgraded || !shown || shown.url !== quick || shown.edge >= side) return;
+    if (enabled || !detail || detail === upgraded || !shown || shown.url !== quick || shown.edge >= side) return;
     const image = new Image();
     let active = true;
     const timer = setTimeout(() => {
@@ -41,7 +41,7 @@ export function useFullSizeSource(
       clearTimeout(timer);
       image.removeAttribute('src');
     };
-  }, [quick, detail, shown, side, upgraded]);
+  }, [quick, detail, shown, side, upgraded, enabled]);
   const aheadKey = ahead && isRawPhoto(ahead) ? fullSizeUrl(ahead) : '';
   const unavailable = useRef(new Set<string>());
   const navigation = useRef({ key: '', time: 0 });

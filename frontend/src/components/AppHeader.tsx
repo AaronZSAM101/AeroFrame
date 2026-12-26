@@ -110,7 +110,7 @@ export function AppHeader({
   }[] = [
     {
       key: 'staged',
-      label: `📄 分批列表${stagedCount ? ` (${stagedCount})` : ''}`,
+      label: `📄 待处理${stagedCount ? ` (${stagedCount})` : ''}`,
       manageOnly: true,
       run: onOpenStaged,
     },

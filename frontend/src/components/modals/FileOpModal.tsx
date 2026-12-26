@@ -134,12 +134,12 @@ export function FileOpModal({ open, kind, src, photos, staged, onClose, onStaged
 
       try {
         await StageApi.stage({ kind, src, dst: target, replace });
-        message.success('已加入分批');
+        message.success('已加入待处理');
         onClose();
         dispatch(clearSelection());
         onStaged();
       } catch (error) {
-        message.error(`加入分批失败: ${errorText(error)}`);
+        message.error(`加入待处理失败: ${errorText(error)}`);
       }
     } finally {
       busyRef.current = false;

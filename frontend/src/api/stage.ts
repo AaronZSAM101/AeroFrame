@@ -15,8 +15,10 @@ export const StageApi = {
 
   clear: async () => request.post('/stage/clear', null, { _skipGlobalError: true }),
 
-  apply: async () =>
-    (await request.post<StageApplyResult>('/stage/apply', null, { _skipGlobalError: true })).data,
+  progress: async () => (await request.get<number>('/stage/progress', noStore())).data,
+
+  apply: async (ids: string[]) =>
+    (await request.post<StageApplyResult>('/stage/apply', { ids }, { timeout: 0, _skipGlobalError: true })).data,
 
   listTrash: async () => (await request.get<TrashItem[]>('/trash/list', noStore())).data,
 

@@ -45,6 +45,10 @@ fn decode_reader<R: std::io::BufRead + std::io::Seek>(
 }
 
 pub fn open_image(path: &Path) -> Option<DynamicImage> {
+    open_image_as(path, path)
+}
+
+fn open_image_as(path: &Path, original: &Path) -> Option<DynamicImage> {
     static SLOTS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
     static WAKE: std::sync::Condvar = std::sync::Condvar::new();
     let mut active = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -62,7 +66,7 @@ pub fn open_image(path: &Path) -> Option<DynamicImage> {
     }
     let _permit = Permit;
 
-    if !is_raw(path) {
+    if !is_raw(original) {
         return decode_reader(
             image::io::Reader::open(path)
                 .ok()?
@@ -160,9 +164,19 @@ fn png_thumbnail(path: &Path, side: usize) -> Option<DynamicImage> {
 
 /// Decode at the nearest supported JPEG scale before the final resize.
 pub(crate) fn resized_jpeg(path: &Path, side: u16, quality: u8) -> Option<Vec<u8>> {
+    resized_jpeg_as(path, path, side, quality)
+}
+
+// 回收站使用无扩展名的存储名，原文件名只参与格式判断。
+pub(crate) fn resized_jpeg_as(
+    path: &Path,
+    original: &Path,
+    side: u16,
+    quality: u8,
+) -> Option<Vec<u8>> {
     use image::ImageDecoder;
     let mut scaled = None;
-    if is_raw(path) {
+    if is_raw(original) {
         if let Some(bytes) = crate::embedded::preview(path, side as usize) {
             if let Ok(mut decoder) = image::codecs::jpeg::JpegDecoder::new(bytes.as_slice()) {
                 let (w, h) = decoder.dimensions();
@@ -180,16 +194,21 @@ pub(crate) fn resized_jpeg(path: &Path, side: u16, quality: u8) -> Option<Vec<u8
             }
         }
     }
-    if path
+    if original
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
     {
-        let (width, height) = image::image_dimensions(path).ok()?;
+        let (width, height) = image::io::Reader::open(path)
+            .ok()?
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()?;
         if u64::from(width) * u64::from(height) > 16_000_000 {
             scaled = Some(png_thumbnail(path, side as usize)?);
         }
     }
-    let img = scaled.or_else(|| open_image(path))?;
+    let img = scaled.or_else(|| open_image_as(path, original))?;
     let side = u32::from(side);
     let mut buf = Vec::new();
     let output = if img.width().max(img.height()) <= side {

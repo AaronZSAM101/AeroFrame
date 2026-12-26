@@ -155,6 +155,75 @@ pub(crate) fn valid_dimensions(width: usize, height: usize) -> bool {
         && (width as u64) * (height as u64) <= MAX_PIXELS
 }
 
+// Compare matching midtones in display-referred sRGB. Work on a small camera
+// JPEG and a sparse sensor sample; the decoded reference is never displayed.
+fn camera_histogram(data: &[u8], width: usize, height: usize) -> Option<[u32; 256]> {
+    let jpeg = crate::embedded::select(data, None)?;
+    if !valid_dimensions(jpeg.width, jpeg.height)
+        || (jpeg.width as f64 * height as f64 / (jpeg.height as f64 * width as f64) - 1.).abs()
+            > 0.04
+    {
+        return None;
+    }
+    let mut decoder = image::codecs::jpeg::JpegDecoder::new(jpeg.data).ok()?;
+    decoder.scale(256, 256).ok()?;
+    let rgb = image::DynamicImage::from_decoder(decoder).ok()?.into_rgb8();
+    Some(luma_histogram(rgb.as_raw()))
+}
+
+fn luma_histogram(rgb: &[u8]) -> [u32; 256] {
+    let mut bins = [0; 256];
+    for p in rgb.chunks_exact(3).step_by((rgb.len() / 300_000).max(1)) {
+        let y = (54 * p[0] as usize + 183 * p[1] as usize + 19 * p[2] as usize + 128) >> 8;
+        bins[y] += 1;
+    }
+    bins
+}
+
+fn midtones(hist: &[u32; 256]) -> [f32; 5] {
+    let total: u32 = hist.iter().sum();
+    [40, 50, 60, 70, 80].map(|percent| {
+        let mut sum = 0;
+        hist.iter()
+            .position(|n| {
+                sum += n;
+                sum * 100 >= total * percent
+            })
+            .unwrap_or(255) as f32
+    })
+}
+
+fn match_camera_tone(rgb: &mut [u8], reference: &[u32; 256]) {
+    let mut gains = Vec::new();
+    for (x, y) in midtones(&luma_histogram(rgb))
+        .into_iter()
+        .zip(midtones(reference))
+    {
+        if (16.0..=232.0).contains(&x) && (16.0..=240.0).contains(&y) {
+            gains.push(y * (255. - x) / (x * (255. - y)));
+        }
+    }
+    if gains.len() < 3 {
+        return;
+    }
+    gains.sort_by(f32::total_cmp);
+    let lift = gains[gains.len() / 2].min(2.2);
+    if lift <= 1.05 {
+        return;
+    }
+    // Anchor black and white. Scale all channels together by the brightest
+    // channel's gain so saturated highlights stay within gamut.
+    let table: [u32; 256] = std::array::from_fn(|v| {
+        (65536. * lift / (1. + (lift - 1.) * v as f32 / 255.)).round() as u32
+    });
+    for pixel in rgb.chunks_exact_mut(3) {
+        let gain = table[pixel[0].max(pixel[1]).max(pixel[2]) as usize];
+        for channel in pixel {
+            *channel = ((*channel as u32 * gain + 32768) >> 16) as u8;
+        }
+    }
+}
+
 /// Write the matching camera JPEG (empty on a miss) or the developed sRGB image.
 /// RAW sensor dimensions are checked before allocating the decoded image.
 pub fn run_worker(path: &Path, camera: bool) -> Result<(), String> {
@@ -215,9 +284,13 @@ pub fn run_worker(path: &Path, camera: bool) -> Result<(), String> {
         .to_dynamic_image()
         .ok_or("RAW development produced no image")?
         .to_rgb8();
+    let (width, height) = rgb.dimensions();
+    let mut pixels = rgb.into_raw();
+    if let Some(hist) = camera_histogram(source.buf(), width as usize, height as usize) {
+        match_camera_tone(&mut pixels, &hist);
+    }
     let img = image::DynamicImage::ImageRgb8(
-        image::RgbImage::from_raw(rgb.width(), rgb.height(), rgb.into_raw())
-            .ok_or("invalid RGB dimensions")?,
+        image::RgbImage::from_raw(width, height, pixels).ok_or("invalid RGB dimensions")?,
     );
     let img = orient(img, orientation);
     image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::stdout().lock(), 95)
@@ -535,4 +608,19 @@ mod tests {
         drop(body);
         assert!(cancelled.load(std::sync::atomic::Ordering::SeqCst));
     }
+}
+
+#[test]
+fn camera_tone_preserves_endpoints_hue_and_unreliable_scenes() {
+    let mut rgb = [80, 40, 20].repeat(100);
+    rgb.extend([0, 0, 0, 255, 200, 180]);
+    let original = rgb.clone();
+    for reference in [0, 40, 255] {
+        match_camera_tone(&mut rgb, &luma_histogram(&[reference; 300]));
+        assert_eq!(rgb, original);
+    }
+    match_camera_tone(&mut rgb, &luma_histogram(&[170; 300]));
+    assert!(rgb[0] > 80 && rgb[0] <= 176);
+    assert!((rgb[0] as i32 - 2 * rgb[1] as i32).abs() <= 1);
+    assert_eq!(rgb[300..], original[300..]);
 }

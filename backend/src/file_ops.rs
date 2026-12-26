@@ -803,8 +803,37 @@ fn precheck_conflicts(photos_dir: &FsPath, ops: &[StagedOp]) -> Vec<serde_json::
     conflicts
 }
 
-/// 应用所有待处理的文件操作
+pub async fn stage_progress(state: web::Data<AppState>) -> HttpResponse {
+    HttpResponse::Ok()
+        .insert_header(("Cache-Control", "no-store"))
+        .json(state.stage_completed.load(Ordering::Relaxed))
+}
+
+#[derive(Deserialize, Default)]
+struct Review {
+    ids: Option<Vec<String>>,
+}
+
+pub async fn apply_reviewed(state: web::Data<AppState>, body: web::Bytes) -> HttpResponse {
+    let review: Review = if body.is_empty() || body.as_ref() == b"null" {
+        Review::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(value) => value,
+            Err(_) => return HttpResponse::BadRequest().finish(),
+        }
+    };
+    match review.ids {
+        Some(ids) => apply_batch(state, Some(ids)).await,
+        None => apply_stage(state).await,
+    }
+}
+
 pub async fn apply_stage(state: web::Data<AppState>) -> HttpResponse {
+    apply_batch(state, None).await
+}
+
+async fn apply_batch(state: web::Data<AppState>, expected: Option<Vec<String>>) -> HttpResponse {
     if state.read_only {
         return HttpResponse::Forbidden().body("read-only mode enabled");
     }
@@ -813,12 +842,19 @@ pub async fn apply_stage(state: web::Data<AppState>) -> HttpResponse {
     let ops_snapshot = {
         let mut ops = state.staged_ops.write().await;
         dedupe_staged_ops(&mut ops);
+        if let Some(ids) = &expected {
+            if !ops.iter().map(|op| &op.id).eq(ids.iter()) {
+                return HttpResponse::Conflict()
+                    .json(json!({"error":"待处理列表已变化，请重新核对"}));
+            }
+        }
         if ops.is_empty() {
             return HttpResponse::Ok().json(json!({"applied":0}));
         }
         ops.clone()
     };
 
+    state.stage_completed.store(0, Ordering::Relaxed);
     // 步骤2：一次性读取 photos_dir 与代数，整个 apply 过程使用同一目录
     let library_guard = state.photos_dir.read().await;
     let photos_dir = library_guard.clone();
@@ -864,6 +900,14 @@ pub async fn apply_stage(state: web::Data<AppState>) -> HttpResponse {
     let ops: Vec<StagedOp> = {
         let snapshot_ids: HashSet<String> = ops_snapshot.iter().map(|op| op.id.clone()).collect();
         let mut guard = state.staged_ops.write().await;
+        if expected.is_some()
+            && !guard
+                .iter()
+                .map(|op| &op.id)
+                .eq(ops_snapshot.iter().map(|op| &op.id))
+        {
+            return HttpResponse::Conflict().json(json!({"error":"待处理列表已变化，请重新核对"}));
+        }
         let mut to_execute = Vec::with_capacity(ops_snapshot.len());
         let mut remaining = Vec::new();
         for op in guard.drain(..) {
@@ -903,6 +947,7 @@ pub async fn apply_stage(state: web::Data<AppState>) -> HttpResponse {
                 break;
             }
         }
+        state.stage_completed.store(index + 1, Ordering::Relaxed);
     }
 
     // 还原已经把文件移出 .trash，映射删不掉只会留下指向缺失文件的陈旧条目，
@@ -983,6 +1028,57 @@ pub async fn apply_stage(state: web::Data<AppState>) -> HttpResponse {
 }
 
 /// 列出垃圾桶中的文件
+#[derive(Deserialize)]
+pub struct TrashImageQuery {
+    side: u16,
+    ext: String,
+}
+
+pub async fn trash_image(
+    state: web::Data<AppState>,
+    name: web::Path<String>,
+    query: web::Query<TrashImageQuery>,
+) -> HttpResponse {
+    if state.read_only {
+        return HttpResponse::Forbidden().finish();
+    }
+    let side = query.side;
+    if !matches!(side, 400 | 2400)
+        || query.ext.len() > 8
+        || !query.ext.bytes().all(|c| c.is_ascii_alphanumeric())
+    {
+        return HttpResponse::BadRequest().finish();
+    }
+    let dir = state.photos_dir.read().await.join(paths::TRASH_DIR_NAME);
+    if !fs::symlink_metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
+        return HttpResponse::NotFound().finish();
+    }
+    let Ok(path) = paths::resolve_trash_file(&dir, &format!(".trash/{name}")).await else {
+        return HttpResponse::NotFound().finish();
+    };
+    let original = format!("photo.{}", query.ext);
+    let Ok(permit) = crate::decode::IMAGE_TASK_SLOTS.acquire().await else {
+        return HttpResponse::ServiceUnavailable().finish();
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        crate::decode::resized_jpeg_as(
+            &path,
+            FsPath::new(&original),
+            side,
+            if side == 400 { 82 } else { 88 },
+        )
+    })
+    .await;
+    match result {
+        Ok(Some(bytes)) => HttpResponse::Ok()
+            .content_type("image/jpeg")
+            .insert_header(("Cache-Control", "private, max-age=300"))
+            .body(bytes),
+        _ => HttpResponse::UnprocessableEntity().finish(),
+    }
+}
+
 pub async fn list_trash(state: web::Data<AppState>) -> HttpResponse {
     let pd = state.photos_dir.read().await;
     let trash_dir = pd.join(".trash");
@@ -1076,6 +1172,7 @@ pub(crate) mod tests {
             preview_cache: Arc::new(RwLock::new(HashMap::new())),
             full_size_cache: Arc::new(tokio::sync::Mutex::new(Default::default())),
             raw_jobs: Arc::new(std::sync::Mutex::new(Default::default())),
+            stage_completed: Default::default(),
             staged_ops: Arc::new(RwLock::new(Vec::new())),
             meta_cache: Arc::new(RwLock::new(HashMap::new())),
             meta_extract_inflight: Arc::new(RwLock::new(HashMap::new())),

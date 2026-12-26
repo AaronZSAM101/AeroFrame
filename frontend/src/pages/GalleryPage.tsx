@@ -16,8 +16,7 @@ import { FileOpModal } from '../components/modals/FileOpModal';
 import { LiveryModal } from '../components/modals/LiveryModal';
 import { SetDirModal } from '../components/modals/SetDirModal';
 import { ShortcutsModal } from '../components/modals/ShortcutsModal';
-import { StagedModal } from '../components/modals/StagedModal';
-import { TrashModal } from '../components/modals/TrashModal';
+import { ReviewPage, reviewLocation, type ReviewMode } from './ReviewPage';
 import { Viewer } from '../components/viewer/Viewer';
 import type { ContextMenuItem } from '../components/CardContextMenu';
 import { useAppDispatch, useAppSelector } from '../store';
@@ -115,8 +114,21 @@ export function GalleryPage() {
   const [menu, setMenu] = useState<CardMenuState>(CLOSED_MENU);
   const [fileOp, setFileOp] = useState<{ kind: OpKind; src: string } | null>(null);
   const [exifSrc, setExifSrc] = useState<string | null>(null);
-  const [stagedOpen, setStagedOpen] = useState(false);
-  const [trashOpen, setTrashOpen] = useState(false);
+  const [review, setReview] = useState(reviewLocation);
+  const openReview = (mode: ReviewMode) => {
+    const url = new URL(location.href);
+    url.hash = mode;
+    if (review) history.replaceState(history.state, '', url);
+    else history.pushState({ review: true }, '', url);
+    setReview(mode);
+  };
+  const closeReview = () => {
+    if (history.state?.review) history.back();
+    else {
+      history.replaceState(history.state, '', location.pathname + location.search);
+      setReview(null);
+    }
+  };
   const [compareOpen, setCompareOpen] = useState(false);
   const [liveryOpen, setLiveryOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -381,8 +393,7 @@ export function GalleryPage() {
       setFileOp(null);
       setExifSrc(null);
       setBulkMoveOpen(false);
-      setStagedOpen(false);
-      setTrashOpen(false);
+      setReview(reviewLocation());
       setCompareOpen(false);
       setLiveryOpen(false);
       setShortcutsOpen(false);
@@ -632,7 +643,7 @@ export function GalleryPage() {
     setViewerSp(null);
   };
 
-  // ── 分批删除 ────────────────────────────────────────────────────────────
+  // ── 批量删除 ────────────────────────────────────────────────────────────
   const stageDelete = useCallback(
     async (sp: string) => {
       if (readOnly) {
@@ -815,8 +826,7 @@ export function GalleryPage() {
     : null;
 
   const anyModalOpen =
-    stagedOpen ||
-    trashOpen ||
+    (review !== null && !readOnly) ||
     compareOpen ||
     liveryOpen ||
     shortcutsOpen ||
@@ -852,7 +862,7 @@ export function GalleryPage() {
       onNavigate={navigateCull}
       onOpenFileOp={(kind, src) => setFileOp({ kind, src })}
       onOpenExifEdit={setExifSrc}
-      onOpenStaged={() => setStagedOpen(true)}
+      onOpenStaged={() => openReview('pending')}
     />
   );
 
@@ -867,8 +877,8 @@ export function GalleryPage() {
           onSearchChange={setSearchValue}
           onReload={() => void handleReload()}
           onToggleCollapse={toggleCollapseAll}
-          onOpenStaged={() => setStagedOpen(true)}
-          onOpenTrash={() => setTrashOpen(true)}
+          onOpenStaged={() => openReview('pending')}
+          onOpenTrash={() => openReview('trash')}
           onOpenCompare={() => setCompareOpen(true)}
           onOpenLivery={() => setLiveryOpen(true)}
           liveryCount={liveryCount}
@@ -933,11 +943,13 @@ export function GalleryPage() {
 
   return (
     <>
-      {pageKind === 'photo'
-        ? photoPageView
-        : pageKind === 'cull'
-          ? cullPageView
-          : galleryShell}
+      <div style={{ display: 'contents' }} inert={!!review && !readOnly}>
+        {pageKind === 'photo'
+          ? photoPageView
+          : pageKind === 'cull'
+            ? cullPageView
+            : galleryShell}
+      </div>
 
       <FileOpModal
         open={!!fileOp}
@@ -965,17 +977,8 @@ export function GalleryPage() {
         onStaged={() => void refreshStaged()}
       />
 
-      <StagedModal
-        open={stagedOpen}
-        onClose={() => setStagedOpen(false)}
-        onReloadPhotos={() => void loadPhotos()}
-      />
-
-      <TrashModal
-        open={trashOpen}
-        onClose={() => setTrashOpen(false)}
-        onReview={() => { setTrashOpen(false); setStagedOpen(true); }}
-      />
+      {review && routeReady && !readOnly && <ReviewPage key={review} mode={review} onSwitch={openReview} onClose={closeReview}
+        onReloadPhotos={() => void loadPhotos()} />}
 
       <CompareModal
         open={compareOpen}

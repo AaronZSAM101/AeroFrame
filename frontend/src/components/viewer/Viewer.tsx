@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { App as AntdApp, Modal } from 'antd';
 import { useFullSizeSource } from '../../hooks/useFullSizeSource';
@@ -36,7 +35,8 @@ import {
   gpsMapData,
 } from '../../utils/gps';
 import { buildAreaPath, computeHistograms, peakOf } from '../../utils/histogram';
-import { previewSide, relativePoint } from '../../utils/viewer';
+import { useDeferredPan, usePhotoPan } from '../../hooks/usePhotoPan';
+import { imagePixels, previewSide, relativePoint } from '../../utils/viewer';
 import { thumbUrl, viewerUrl, subpath } from '../../utils/paths';
 import { folderSpot, gpsFromSpotExif, spotKey } from '../../utils/spot';
 import { stagedSets } from '../../utils/staged';
@@ -135,15 +135,11 @@ export function Viewer({
     setFilmHeight(height);
     try { localStorage.setItem('aeroframe.filmHeight', String(height)); } catch { /* Session only. */ }
   };
-  const panRef = useRef<{
-    pointerId: number;
-    photo: string | null;
-    moved: boolean;
-    startX: number;
-    startY: number;
-    scrollLeft: number;
-    scrollTop: number;
-  } | null>(null);
+  const deferred = useDeferredPan();
+  const customWidth = useRef<{ key: string; width: number } | null>(null);
+  const photoRef = useRef(currentPhoto);
+  photoRef.current = currentPhoto;
+  const [zoomPercent, setZoomPercent] = useState(100);
 
   const [equalizeOn, setEqualizeOn] = useState(false);
   const [gridOn, setGridOn] = useState(false);
@@ -270,25 +266,51 @@ export function Viewer({
       const stage = stageRef.current;
       const content = contentRef.current;
       if (!src || !stage || !content) return;
-      const width = src instanceof HTMLImageElement ? src.naturalWidth : src.width;
-      const height = src instanceof HTMLImageElement ? src.naturalHeight : src.height;
+      const image = src instanceof HTMLImageElement;
+      const preview = image && src.getAttribute('src')?.includes('/preview/');
+      const pixels = imagePixels(image ? src.naturalWidth : src.width, image ? src.naturalHeight : src.height,
+        preview ? photoRef.current?.exif : undefined);
+      const density = window.devicePixelRatio || 1;
+      const width = pixels.width / density;
+      const height = pixels.height / density;
       if (!width || !height) return;
 
       const stageW = Math.max(1, stage.clientWidth);
       const stageH = Math.max(1, stage.clientHeight);
+      const key = currentSpRef.current;
+      const unknown = preview && pixels.width === src.naturalWidth;
+      if (mode !== 'actual' || deferred.current?.key !== key) deferred.current = null;
+      if (mode !== 'custom' || customWidth.current?.key !== key) customWidth.current = null;
+      if (mode === 'actual' && unknown) {
+        deferred.current ??= { key, x: 0, y: 0 };
+        const fit = Math.min(stageW / width, stageH / height);
+        content.style.width = Math.round(width * fit) + 'px';
+        content.style.height = Math.round(height * fit) + 'px';
+        correctedScroll.current = { x: stage.scrollLeft, y: stage.scrollTop };
+        zoomScaleRef.current = fit;
+        return;
+      }
+      if (deferred.current) {
+        center.current = {
+          x: center.current.x + deferred.current.x / width,
+          y: center.current.y + deferred.current.y / height,
+        };
+        deferred.current = null;
+      }
       let nextScale: number;
       if (scale != null) {
         nextScale = clampZoom(scale);
       } else if (mode === 'fit') {
-        nextScale = clampZoom(Math.min(stageW / width, stageH / height));
+        nextScale = Math.min(stageW / width, stageH / height);
       } else if (mode === 'fill') {
-        nextScale = clampZoom(Math.max(stageW / width, stageH / height));
+        nextScale = Math.max(stageW / width, stageH / height);
       } else if (mode === 'custom') {
-        nextScale = clampZoom(zoomScaleRef.current || 1);
+        nextScale = clampZoom(customWidth.current ? customWidth.current.width / width : zoomScaleRef.current);
       } else {
         nextScale = 1;
       }
 
+      customWidth.current = mode === 'custom' && unknown ? { key, width: width * nextScale } : null;
       const anchorPoint = anchor || { x: stageW / 2, y: stageH / 2 };
       // Normalized coordinates survive preview → JPEG → RAW and different burst resolutions.
       const point = preserveCenter && anchor ? {
@@ -300,6 +322,7 @@ export function Viewer({
 
       zoomModeRef.current = mode;
       zoomScaleRef.current = nextScale;
+      if (mode === 'custom') setZoomPercent(Math.round(nextScale * 100));
       setZoomModeState(mode);
 
       content.style.width = `${Math.max(1, Math.round(width * nextScale))}px`;
@@ -321,6 +344,10 @@ export function Viewer({
     },
     [displaySource, fitGridToImage, adjustVinfoHeight],
   );
+
+  useLayoutEffect(() => {
+    if (imgRef.current?.complete && imgRef.current.src.includes('/preview/')) applyZoom();
+  }, [currentPhoto?.exif.image_width, currentPhoto?.exif.image_height, applyZoom]);
 
   const refreshHistograms = useCallback(() => {
     const { rgbOn: rgb, histOn: hist } = togglesRef.current;
@@ -362,7 +389,7 @@ export function Viewer({
   const rememberCenter = () => {
     const stage = stageRef.current;
     const content = contentRef.current;
-    if (!stage || !content) return;
+    if (!stage || !content || deferred.current) return;
     if (stage.scrollLeft !== correctedScroll.current.x || stage.scrollTop !== correctedScroll.current.y) {
       center.current = {
         x: relativePoint(stage.scrollLeft, stage.clientWidth / 2, stage.clientWidth, content.offsetWidth),
@@ -411,29 +438,44 @@ export function Viewer({
     if (!open) return;
     const stage = stageRef.current;
     if (!stage) return;
+    const zoomAt = (scale: number, x: number, y: number) => {
+      const rect = stage.getBoundingClientRect();
+      const inside = x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+      applyZoom({ mode: 'custom', scale, anchor: inside
+        ? { x: x - rect.left, y: y - rect.top }
+        : { x: rect.width / 2, y: rect.height / 2 } });
+    };
+    // WebKit reports a cumulative pinch scale, Chromium sends Ctrl+wheel deltas.
+    let gestureScale = 0;
+    const gesture = (event: Event) => {
+      event.preventDefault();
+      if (event.type === 'gesturestart') gestureScale = zoomScaleRef.current;
+      else if (event.type === 'gestureend') gestureScale = 0;
+      else {
+        const { scale, clientX, clientY } = event as MouseEvent & { scale: number };
+        if (gestureScale && scale > 0) zoomAt(gestureScale * scale, clientX, clientY);
+      }
+    };
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
-      const rect = stage.getBoundingClientRect();
-      applyZoom({
-        mode: 'custom',
-        scale: clampZoom((zoomScaleRef.current || 1) * Math.exp(-event.deltaY * 0.002)),
-        anchor: { x: event.clientX - rect.left, y: event.clientY - rect.top },
-        preserveCenter: true,
-      });
+      if (gestureScale) return;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1;
+      zoomAt(zoomScaleRef.current * Math.exp(-event.deltaY * unit * 0.002), event.clientX, event.clientY);
     };
+    const gestures = ['gesturestart', 'gesturechange', 'gestureend'];
+    gestures.forEach(type => stage.addEventListener(type, gesture, { passive: false }));
     stage.addEventListener('wheel', onWheel, { passive: false });
-    return () => stage.removeEventListener('wheel', onWheel);
+    return () => {
+      stage.removeEventListener('wheel', onWheel);
+      gestures.forEach(type => stage.removeEventListener(type, gesture));
+    };
   }, [open, applyZoom]);
 
   useEffect(() => {
     if (!open) return;
     const onResize = () => {
-      if (zoomModeRef.current === 'fit' || zoomModeRef.current === 'fill') {
-        applyZoom({ mode: zoomModeRef.current, preserveCenter: true });
-      } else {
-        fitGridToImage();
-      }
+      applyZoom({ mode: zoomModeRef.current, preserveCenter: true });
       adjustVinfoHeight();
     };
     const observer = new ResizeObserver(onResize);
@@ -755,49 +797,10 @@ export function Viewer({
     return () => { nextPhotoRef.current = null; };
   });
 
-  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || !event.isPrimary) return;
-    const target = event.target as HTMLElement;
-    if (target.closest('button,select,input,textarea,a')) return;
-    panRef.current = {
-      pointerId: event.pointerId,
-      photo: target.closest('#v-content') ? currentSp : null,
-      moved: false,
-      startX: event.clientX,
-      startY: event.clientY,
-      scrollLeft: event.currentTarget.scrollLeft,
-      scrollTop: event.currentTarget.scrollTop,
-    };
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-  };
-
-  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const pan = panRef.current;
-    if (!pan || pan.pointerId !== event.pointerId) return;
-    if (!pan.moved && Math.hypot(event.clientX - pan.startX, event.clientY - pan.startY) < 5) return;
-    pan.moved = true;
-    event.currentTarget.classList.add('is-panning');
-    event.preventDefault();
-    event.currentTarget.scrollLeft = pan.scrollLeft - (event.clientX - pan.startX);
-    event.currentTarget.scrollTop = pan.scrollTop - (event.clientY - pan.startY);
-    fitGridToImage();
-  };
-
-  const endPan = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const pan = panRef.current;
-    if (!pan || pan.pointerId !== event.pointerId) return;
-    panRef.current = null;
-    event.currentTarget.classList.remove('is-panning');
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    if (event.type !== 'pointerup' || pan.moved || !pan.photo || pan.photo !== currentSp ||
-        Math.hypot(event.clientX - pan.startX, event.clientY - pan.startY) >= 5) return;
-    const rect = contentRef.current?.getBoundingClientRect();
-    if (!rect?.width || !rect.height) return;
-    if (zoomModeRef.current !== 'actual') {
-      center.current = { x: (pan.startX - rect.left) / rect.width, y: (pan.startY - rect.top) / rect.height };
-    }
+  const pan = usePhotoPan(currentSp, point => {
+    if (zoomModeRef.current !== 'actual') center.current = point;
     handleCycleZoom();
-  };
+  }, deferred, rememberCenter);
 
   const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
   keyHandlerRef.current = (event: KeyboardEvent) => {
@@ -982,7 +985,7 @@ export function Viewer({
                   <option value="fit">适合屏幕</option>
                   <option value="actual">100%</option>
                   <option value="fill">填满窗口</option>
-                  <option value="custom" disabled hidden>自定义</option>
+                  <option value="custom" disabled hidden>{zoomPercent}%</option>
                 </select>
                 <button
                   id="v-info-btn"
@@ -1049,13 +1052,9 @@ export function Viewer({
                 ref={stageRef}
                 className={stageClasses || undefined}
                 onScroll={rememberCenter}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={endPan}
-                onPointerCancel={endPan}
-                onLostPointerCapture={endPan}
+                {...pan}
               >
-                <div id="v-content" ref={contentRef} style={{ cursor: zoomMode === 'actual' ? 'zoom-out' : 'zoom-in' }}>
+                <div id="v-content" data-zoom-image ref={contentRef} style={{ cursor: zoomMode === 'actual' ? 'zoom-out' : 'zoom-in' }}>
                   <img
                     id="v-img"
                     draggable={false}

@@ -170,6 +170,8 @@ pub struct AppState {
     pub full_size_cache: Arc<tokio::sync::Mutex<crate::full_size::FullSizeCache>>,
     /// Active RAW cancellation tokens.
     pub raw_jobs: Arc<Mutex<crate::full_size::RawJobs>>,
+    /// 本工作区最近一批已处理的操作数。
+    pub stage_completed: Arc<std::sync::atomic::AtomicUsize>,
     /// 待应用的文件操作
     pub staged_ops: Arc<RwLock<Vec<StagedOp>>>,
     /// 相对路径 → 缓存的EXIF元数据
