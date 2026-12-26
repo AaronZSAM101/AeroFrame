@@ -85,12 +85,23 @@ try {
   }
   await fs.mkdir(path.join(scratch, 'photos/Finished'), { recursive: true });
   await fs.writeFile(path.join(scratch, 'photos/Finished/final.png'), Buffer.from(png, 'base64'));
+  async function selectAll(modifier, clear = false) {
+    await page.keyboard.down(modifier);
+    if (clear) await page.keyboard.down('Shift');
+    await page.keyboard.press('a');
+    if (clear) await page.keyboard.up('Shift');
+    await page.keyboard.up(modifier);
+  }
   const app = await start();
   const cullBase = `${app.base}/culling`;
   const finishedBase = `${app.base}/finished`;
   await page.goto(`${finishedBase}/`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.card[data-sp="Finished/final.png"]');
   await page.waitForSelector('#loading:not(.show)');
+  await selectAll('Meta');
+  await page.waitForSelector('.card.selected');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.card.selected', { hidden: true });
   await page.click('.card .card-name');
   await page.waitForSelector('#viewer.show #v-rename-btn');
   assert.match(new URL(page.url()).pathname, /^\/finished\/view\//);
@@ -117,6 +128,23 @@ try {
   assert.equal((await (await app.api('/api/stage/list')).json()).length, 0);
   report('top-left switch opens an independent library and pending queue');
   await page.bringToFront();
+  await page.goto(`${cullBase}/?sort=name-asc&view=folder&q=Burst%20A`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.card[data-sp="Burst A/c.png"]');
+  await page.waitForSelector('#loading:not(.show)');
+  await page.keyboard.down('Meta');
+  await page.click('.card[data-sp="Burst A/c.png"] .thumb');
+  await page.keyboard.up('Meta');
+  await page.keyboard.down('Shift');
+  await page.click('.card[data-sp="Burst A/a.png"] .thumb');
+  await page.keyboard.up('Shift');
+  assert.equal(await page.$$eval('.card.selected', nodes => nodes.length), 3);
+  await selectAll('Control', true);
+  await page.waitForSelector('.card.selected', { hidden: true });
+  await selectAll('Control');
+  assert.equal(await page.$$eval('.card.selected', nodes => nodes.length), 3);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.card.selected', { hidden: true });
+  report('gallery modifier click, reverse range, filtered select all and deselect');
   const photos = async () => (await app.api('/api/photos?sort=name-asc')).json();
   const tag = async (name) => (await photos()).find((p) => `${p.folder}/${p.filename}` === name);
   await page.goto(`${cullBase}/?view=folder&q=a.png`, { waitUntil: 'domcontentloaded' });
@@ -225,6 +253,10 @@ try {
   await page.waitForSelector('.staged-item');
   assert.equal(new URL(page.url()).hash, '#pending');
   assert.equal((await app.api('/api/stage/apply', { ids: ['stale'] })).status, 409);
+  await selectAll('Meta');
+  await page.waitForSelector('#pending-all:checked');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#pending-all:not(:checked)');
   await page.click('.staged-item input');
   await page.keyboard.down('Shift');
   await page.click('.staged-item:last-child input');
@@ -233,6 +265,10 @@ try {
   assert.equal(await page.$('#review-apply'), null);
   await page.click('#pending-all');
   await page.type('.review-search input', 'b.png');
+  assert.ok(await page.$eval('.review-search input', input => ['ctrlKey', 'metaKey'].every(modifier =>
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', [modifier]: true, bubbles: true, cancelable: true })))));
+  assert.equal(await page.$('.staged-item input:checked'), null);
+  report('pending select all and Escape leave search text shortcuts intact');
   assert.equal(await page.$('#review-apply'), null);
   await page.click('.review-apply');
   await page.waitForSelector('#review-apply');
@@ -259,6 +295,11 @@ try {
   assert.equal(new URL(page.url()).hash, '#trash');
   const hidden = await app.api('/api/trash/image/.manifest.json?side=400&ext=jpg');
   assert.equal(hidden.status, 404);
+  await selectAll('Control');
+  await page.waitForSelector('#trash-all:checked');
+  await selectAll('Meta', true);
+  await page.waitForSelector('#trash-all:not(:checked)');
+  report('trash keyboard select all and clear');
   await page.click('.trash-item .review-shot');
   await page.waitForFunction(() => document.querySelector('.review-image img')?.naturalWidth > 0);
   await page.keyboard.press('Escape');

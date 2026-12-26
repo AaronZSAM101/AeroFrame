@@ -1,3 +1,4 @@
+import { extendSelection, selectionKey } from '../utils/photoSelection';
 import { rememberWorkspaceLocation, workspaceMode, workspacePath } from '../utils/workspace';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntdApp, Button } from 'antd';
@@ -578,20 +579,9 @@ export function GalleryPage() {
   };
 
   // ── 选择 ────────────────────────────────────────────────────────────────
-  const indexOfSp = (sp: string) =>
-    filtered.findIndex((photo) => subpath(photo) === sp);
-
-  const selectRange = (fromIndex: number, toIndex: number) => {
-    if (!filtered.length) return;
-    const from = Math.max(0, Math.min(fromIndex, toIndex));
-    const to = Math.min(filtered.length - 1, Math.max(fromIndex, toIndex));
-    const next = new Set(selected);
-    for (let i = from; i <= to; i += 1) {
-      const photo = filtered[i];
-      if (photo) next.add(subpath(photo));
-    }
-    const endPhoto = filtered[toIndex];
-    dispatch(setSelection({ selected: [...next], anchor: endPhoto ? subpath(endPhoto) : null }));
+  const selectRange = (id: string) => {
+    const next = extendSelection([...numbering.keys()], selected, anchor, id);
+    dispatch(setSelection({ selected: [...next.selected], anchor: next.anchor }));
   };
 
   const toggleOne = (sp: string) => {
@@ -605,25 +595,16 @@ export function GalleryPage() {
     const photo = filtered[index];
     if (!photo) return;
     const sp = subpath(photo);
-    const anchorIndex = anchor ? indexOfSp(anchor) : -1;
-    if (shiftKey && anchorIndex >= 0) {
-      selectRange(anchorIndex, index);
-      return;
-    }
-    toggleOne(sp);
+    if (shiftKey) selectRange(sp);
+    else toggleOne(sp);
   };
 
   const handleCardClick = (event: MouseEvent<HTMLDivElement>, entry: GalleryCardEntry) => {
     const index = entry.index;
     const photo = filtered[index];
     if (!photo) return;
-    if (event.metaKey || event.ctrlKey) {
-      toggleOne(subpath(photo));
-      return;
-    }
-    if (event.shiftKey) {
-      const anchorIndex = anchor ? indexOfSp(anchor) : -1;
-      selectRange(anchorIndex < 0 ? index : anchorIndex, index);
+    if (event.shiftKey || event.metaKey || event.ctrlKey) {
+      handleToggleCheck(index, event.shiftKey);
       return;
     }
     openPhotoPage(subpath(photo));
@@ -834,6 +815,17 @@ export function GalleryPage() {
     setDirOpen ||
     fileOp !== null ||
     exifSrc !== null;
+
+  useEffect(() => {
+    if (pageKind !== 'gallery' || review || anyModalOpen || menu.open || deleting) return;
+    const key = (event: KeyboardEvent) => {
+      const action = selectionKey(event, selected.length > 0);
+      if (!action || event.repeat) return;
+      dispatch(setSelection({ selected: action === 'all' ? [...numbering.keys()] : [], anchor: null }));
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [pageKind, review, anyModalOpen, menu.open, deleting, selected.length, numbering, dispatch]);
 
   const photoPageView = (
     <Viewer
