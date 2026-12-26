@@ -11,6 +11,7 @@ export function usePhotoPan(key: string, onClick: (point: { x: number; y: number
   const drag = useRef<{ id: number; key: string; x: number; y: number; rx: number; ry: number; moved: boolean } | null>(null);
   const onPointerDown = (e: StageEvent) => {
     if (!e.isPrimary || e.button !== 0 || !(e.target as Element).closest('[data-zoom-image]')) return;
+    e.preventDefault();
     drag.current = { id: e.pointerId, key, x: e.clientX, y: e.clientY, rx: 0, ry: 0, moved: false };
     e.currentTarget.setPointerCapture(e.pointerId);
   };

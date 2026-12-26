@@ -281,3 +281,7 @@ body{
 .workspace-switch{flex-shrink:0}
 .workspace-switch .ant-segmented-item-label{padding:0 10px;white-space:nowrap}
 #v-toolbar-meta .workspace-switch{margin-right:4px}
+
+.card[data-sp],.review-grid article,[data-zoom-image]{-webkit-user-select:none;user-select:none}
+#v-img,.review-image img,.review-shot img,.card[data-sp] .thumb img{-webkit-user-drag:none;-webkit-user-select:none;user-select:none}
+#v-img,.review-shot img,.card[data-sp] .thumb img{pointer-events:none}

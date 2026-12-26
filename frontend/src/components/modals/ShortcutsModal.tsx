@@ -43,7 +43,15 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
               <div className="shortcut-keys">
                 <Kbd>Shift</Kbd><span className="kbd-sep">+</span><Kbd>点击</Kbd>
               </div>
-              <div className="shortcut-desc">范围选中</div>
+              <div className="shortcut-desc">从起点连续加选</div>
+            </div>
+            <div className="shortcut-row">
+              <div className="shortcut-keys"><Kbd>⌘ / Ctrl</Kbd> + <Kbd>A</Kbd></div>
+              <div className="shortcut-desc">全选当前筛选结果</div>
+            </div>
+            <div className="shortcut-row">
+              <div className="shortcut-keys"><Kbd>Esc</Kbd></div>
+              <div className="shortcut-desc">取消选择</div>
             </div>
             <div className="shortcut-row">
               <div className="shortcut-keys"><Kbd>右键</Kbd></div>

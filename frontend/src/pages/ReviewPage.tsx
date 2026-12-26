@@ -1,3 +1,4 @@
+import { extendSelection, selectionKey } from '../utils/photoSelection';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { App, Button, Checkbox, Input, Select } from 'antd';
 import { StageApi } from '../api/stage';
@@ -98,21 +99,22 @@ export function ReviewPage({ mode, onSwitch, onClose, onReloadPhotos }: Props) {
   const action = only === 'delete' ? '将 ' + ops.length + ' 张移至回收站'
     : only === 'restore' ? '恢复 ' + ops.length + ' 张' : '执行全部 ' + ops.length + ' 项';
 
-  function resetSelection() {
+  function resetSelection(all = false) {
     anchor.current = '';
-    setSelection(new Set());
+    setSelection(new Set(all ? available.map(item => item.id) : []));
   }
 
   function toggle(index: number, shift: boolean) {
     const item = shown[index];
     if (readOnly || locked || item.queued) return;
+    if (shift) {
+      const range = extendSelection(available.map(row => row.id), selection, anchor.current, item.id);
+      anchor.current = range.anchor;
+      setSelection(range.selected);
+      return;
+    }
     const next = new Set(selection);
-    const from = shown.findIndex(row => row.id === anchor.current);
-    if (shift && from >= 0) {
-      for (const row of shown.slice(Math.min(from, index), Math.max(from, index) + 1)) {
-        if (!row.queued) next.add(row.id);
-      }
-    } else if (next.has(item.id)) next.delete(item.id);
+    if (next.has(item.id)) next.delete(item.id);
     else next.add(item.id);
     anchor.current = item.id;
     setSelection(next);
@@ -182,6 +184,13 @@ export function ReviewPage({ mode, onSwitch, onClose, onReloadPhotos }: Props) {
     function key(event: KeyboardEvent) {
       if (document.querySelector('.ant-modal-confirm') ||
         (event.target as HTMLElement)?.closest('input[type=text],input[type=search],.ant-select')) return;
+      if (!active && !locked && !readOnly) {
+        const action = selectionKey(event, chosen.length > 0);
+        if (action) {
+          if (!event.repeat) resetSelection(action === 'all');
+          return;
+        }
+      }
       if (event.key === 'Escape') {
         event.preventDefault();
         if (!locked) { if (active) setPreview(''); else onClose(); }
@@ -212,7 +221,7 @@ export function ReviewPage({ mode, onSwitch, onClose, onReloadPhotos }: Props) {
       {!readOnly && <Checkbox id={trash ? 'trash-all' : 'pending-all'} disabled={locked || !available.length}
         checked={!!available.length && chosen.length === available.length}
         indeterminate={!!chosen.length && chosen.length < available.length}
-        onChange={e => setSelection(new Set(e.target.checked ? available.map(item => item.id) : []))}>全选</Checkbox>}
+        onChange={e => resetSelection(e.target.checked)}>全选</Checkbox>}
       {!trash && kinds.length > 1 && <Select aria-label="操作类型" value={kind} disabled={locked}
         onChange={v => { setCategory(v); setLayout(undefined); resetSelection(); }}
         options={[{ value: '', label: '全部操作' }, ...kinds.map(k => ({ value: k,
