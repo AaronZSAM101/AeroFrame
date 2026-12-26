@@ -8,6 +8,8 @@ WORKDIR /app/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 
+COPY LICENSE /app/LICENSE
+COPY licenses/ /app/licenses/
 COPY frontend/ ./
 RUN npm run build
 

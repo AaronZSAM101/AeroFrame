@@ -1,4 +1,4 @@
-"""Bundle application and RAW decoder sources with a distributable binary."""
+"""Bundle application and RAW decoder sources for the matching release."""
 import hashlib
 import os
 from pathlib import Path

@@ -9,7 +9,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import tarfile
 import time
 import urllib.request
 import zipfile
@@ -30,12 +29,6 @@ with tempfile.TemporaryDirectory(prefix='aeroframe-desktop-smoke-') as work:
                 (root / member.filename).chmod(mode)
     app = root / 'AeroFrame Desktop.app'
     contents = app / 'Contents'
-    sources = contents / 'Resources/Sources'
-    assert (sources / 'rawler-0.8.0.crate').is_file()
-    assert (sources / 'licenses/rawler-LGPL-2.1.txt').is_file()
-    with tarfile.open(sources / 'AeroFrame-source.tar.gz') as archive:
-        assert 'AeroFrame/backend/src/full_size.rs' in archive.getnames()
-        assert 'AeroFrame/frontend/src/components/WorkspaceSwitch.tsx' in archive.getnames()
     info = plistlib.loads((contents / 'Info.plist').read_bytes())
     assert info['CFBundleIdentifier'] == 'io.github.aaronzsam101.aeroframe.desktop'
     assert info['CFBundlePackageType'] == 'APPL'
@@ -64,6 +57,8 @@ with tempfile.TemporaryDirectory(prefix='aeroframe-desktop-smoke-') as work:
                     check=True, stdout=subprocess.DEVNULL,
                 )
                 attached = True
+                assert (mount / '.DS_Store').is_file(), 'missing Finder layout'
+                assert list(mount.glob('.background*')), 'missing installer artwork'
                 dmg_app = mount / app.name
                 assert dmg_app.is_dir(), 'DMG is missing the app bundle'
                 applications = mount / 'Applications'

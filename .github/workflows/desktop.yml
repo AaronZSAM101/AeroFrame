@@ -180,6 +180,18 @@ jobs:
       - name: Build embedded sidecar
         if: matrix.package == 'both'
         run: python ops/prepare-desktop-sidecar.py --target ${{ matrix.target }} --skip-frontend
+      - name: Package corresponding source and licenses once
+        if: matrix.package == 'standalone' && matrix.label == 'linux-x64'
+        run: |
+          python ops/bundle-sources.py Sources
+          mkdir -p dist
+          zip -qr dist/AeroFrame-Sources.zip Sources
+      - uses: actions/upload-artifact@v4
+        if: matrix.package == 'standalone' && matrix.label == 'linux-x64'
+        with:
+          name: AeroFrame-Sources
+          path: dist/AeroFrame-Sources.zip
+          if-no-files-found: error
       - name: Package application
         if: matrix.package != 'desktop'
         run: python ops/package-standalone.py --target ${{ matrix.target }} --label ${{ matrix.label }}
@@ -200,14 +212,13 @@ jobs:
         with:
           name: AeroFrame-${{ matrix.label }}
           path: server
-      - name: Reuse verified Ubuntu 22.04 server and decoder source
+      - name: Reuse verified Ubuntu 22.04 server
         if: matrix.package == 'desktop'
         working-directory: server
         run: |
           sha256sum -c AeroFrame-${{ matrix.label }}.sha256
-          unzip -q AeroFrame-${{ matrix.label }}.zip AeroFrame 'Sources/rawler-*.crate'
+          unzip -q AeroFrame-${{ matrix.label }}.zip AeroFrame
           install -Dm755 AeroFrame ../desktop/src-tauri/binaries/aeroframe-server-${{ matrix.target }}
-          echo "AEROFRAME_SOURCE_DIR=$PWD/Sources" >> "$GITHUB_ENV"
       - name: Set release version
         shell: bash
         if: matrix.package != 'standalone' && needs.frontend.outputs.tag != ''
@@ -235,15 +246,18 @@ jobs:
       - name: Build native Windows and Linux windows
         if: runner.os != 'macOS' && matrix.package != 'standalone'
         run: npm --prefix desktop run build -- --no-bundle --target ${{ matrix.target }}
+      - name: Install DMG packaging tools
+        if: runner.os == 'macOS'
+        run: python -m pip install -r ops/requirements-dmg.txt
       - name: Package native desktop app
         if: matrix.package != 'standalone'
         run: python ops/package-desktop.py --target ${{ matrix.target }} --label ${{ matrix.label }}
       - name: Check Windows window and embedded server
         if: runner.os == 'Windows'
-        run: python verify/native-window.py dist/AeroFrame-Desktop-${{ matrix.label }}.zip
+        run: python verify/native-window.py dist/AeroFrame-Portable-${{ matrix.label }}.zip
       - name: Check Linux window and embedded server
         if: matrix.package == 'desktop'
-        run: xvfb-run -a python verify/native-window.py dist/AeroFrame-Desktop-${{ matrix.label }}.tar.gz
+        run: xvfb-run -a python verify/native-window.py dist/AeroFrame-Portable-${{ matrix.label }}.tar.gz
       - name: Verify packaged app, DMG and sidecar shutdown
         if: runner.os == 'macOS'
         env:
@@ -256,7 +270,8 @@ jobs:
           name: AeroFrame-Desktop-${{ matrix.label }}
           path: |
             dist/AeroFrame-Desktop-${{ matrix.label }}.zip*
-            dist/AeroFrame-Desktop-${{ matrix.label }}.tar.gz*
+            dist/AeroFrame-Portable-${{ matrix.label }}.tar.gz*
+            dist/AeroFrame-Portable-${{ matrix.label }}.zip*
             dist/AeroFrame-Desktop-${{ matrix.label }}.sha256
             dist/AeroFrame-Desktop-${{ matrix.label }}.dmg
             dist/AeroFrame-Desktop-${{ matrix.label }}.dmg.sha256

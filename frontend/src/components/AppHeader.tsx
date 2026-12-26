@@ -1,3 +1,5 @@
+import agpl from '../../../LICENSE?raw';
+import lgpl from '../../../licenses/rawler-LGPL-2.1.txt?raw';
 import { App, Button, Dropdown, Input, Select } from 'antd';
 import type { MenuProps } from 'antd';
 import { useAppDispatch, useAppSelector } from '../store';
@@ -94,9 +96,11 @@ export function AppHeader({
   const cullFilter = useAppSelector((state) => state.app.cullFilter);
   const stagedCount = useAppSelector((state) => state.photos.stagedOps.length);
 
-  const versionTitle = version
-    ? `${versionSource === 'ghcr' ? 'GHCR' : '本地'} 版本：${version}`
-    : '当前版本未知';
+  const repo = 'https://github.com/AaronZSAM101/AeroFrame';
+  const revision = version?.match(/-([a-f0-9]{40})$/)?.[1];
+  const displayVersion = revision ? version?.slice(0, -41) : version;
+  const tag = displayVersion?.match(/^v\d+\.\d+\.\d+[-.a-zA-Z0-9]*$/)?.[0];
+  const sourceRef = revision || tag || 'main';
   const nextTheme = THEME_ORDER[(THEME_ORDER.indexOf(themeMode) + 1) % THEME_ORDER.length];
   const themeTitle = `当前：${THEME_LABEL[themeMode]}（点击切到 ${THEME_LABEL[nextTheme]}）`;
 
@@ -145,7 +149,21 @@ export function AppHeader({
     {
       key: 'about',
       label: '关于 AeroFrame',
-      onClick: () => modal.info({ title: 'AeroFrame 航影', content: versionTitle }),
+      onClick: () => modal.info({
+        title: 'AeroFrame 航影',
+        okText: '关闭',
+        content: <>
+          <p title={version || undefined}>{displayVersion || '开发版本'}{versionSource === 'ghcr' ? ' · Docker' : ''}</p>
+          <a href={`${repo}/tree/${sourceRef}`} target="_blank" rel="noopener noreferrer">GitHub 源代码</a>
+          {tag && <> · <a href={`${repo}/releases/download/${tag}/AeroFrame-Sources.zip`} target="_blank" rel="noopener noreferrer">对应源码包</a></>}
+          <details>
+            <summary>开源许可 · AGPL-3.0 / LGPL-2.1</summary>
+            <p>AeroFrame · AGPL-3.0<br />rawler 0.8.0 · Daniel Vogelbacher, Pedro Côrte-Real and contributors · LGPL-2.1</p>
+            <a href={`${repo}/blob/${sourceRef}/THIRD_PARTY_NOTICES.md`} target="_blank" rel="noopener noreferrer">第三方声明与构建说明</a>
+            <pre style={{ maxHeight: '32vh', overflow: 'auto', whiteSpace: 'pre-wrap' }}>{agpl + '\n' + lgpl}</pre>
+          </details>
+        </>,
+      }),
     },
   ];
 

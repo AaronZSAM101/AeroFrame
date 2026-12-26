@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(any(test, not(target_os = "macos")))]
+mod portable;
 mod update;
 
 use std::{
@@ -23,6 +25,7 @@ use tauri::{
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 const WINDOW_LABEL: &str = "main";
+#[cfg(target_os = "macos")]
 const SIDECAR_NAME: &str = "aeroframe-server";
 const PREFERRED_PORTS: std::ops::RangeInclusive<u16> = 47821..=47840;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -91,17 +94,27 @@ fn log_path() -> PathBuf {
     env::temp_dir().join("aeroframe-desktop.log")
 }
 
-fn sidecar_path() -> Result<PathBuf, Box<dyn std::error::Error>> {
+#[cfg(not(target_os = "macos"))]
+fn sidecar_path(app: &AppHandle) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    let bytes = include_bytes!(concat!(
+        "../binaries/aeroframe-server-",
+        env!("AF_TARGET"),
+        ".exe"
+    ));
+    #[cfg(not(windows))]
+    let bytes = include_bytes!(concat!("../binaries/aeroframe-server-", env!("AF_TARGET")));
+    let root = app.path().app_local_data_dir()?.join("runtime");
+    Ok(portable::materialize(&root, bytes)?)
+}
+
+#[cfg(target_os = "macos")]
+fn sidecar_path(_app: &AppHandle) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let exe = env::current_exe()?;
     let dir = exe
         .parent()
         .ok_or_else(|| std::io::Error::other("AeroFrame 找不到可执行文件目录"))?;
-    let name = if cfg!(windows) {
-        format!("{SIDECAR_NAME}.exe")
-    } else {
-        SIDECAR_NAME.to_string()
-    };
-    let path = dir.join(name);
+    let path = dir.join(SIDECAR_NAME);
     if !path.is_file() {
         return Err(format!("未找到 {}", path.display()).into());
     }
@@ -202,6 +215,26 @@ fn build_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 fn open_main_window(app: &AppHandle, url: &str) -> Result<(), Box<dyn std::error::Error>> {
     let url: tauri::Url = url.parse()?;
     WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::External(url))
+        .on_new_window(|url, _| {
+            use tauri::webview::NewWindowResponse;
+            if !url
+                .as_str()
+                .starts_with("https://github.com/AaronZSAM101/AeroFrame/")
+            {
+                return NewWindowResponse::Allow;
+            }
+            #[cfg(target_os = "macos")]
+            let opener = "/usr/bin/open";
+            #[cfg(windows)]
+            let opener = "explorer.exe";
+            #[cfg(target_os = "linux")]
+            let opener = "xdg-open";
+            if Command::new(opener).arg(url.as_str()).spawn().is_ok() {
+                NewWindowResponse::Deny
+            } else {
+                NewWindowResponse::Allow
+            }
+        })
         .title("AeroFrame 航影")
         .inner_size(1280.0, 840.0)
         .min_inner_size(960.0, 620.0)
@@ -326,7 +359,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             "desktop: preferred ports busy, using 127.0.0.1:{port}"
         ));
     }
-    let sidecar = match sidecar_path() {
+    let sidecar = match sidecar_path(app.handle()) {
         Ok(path) => path,
         Err(error) => {
             fatal(
