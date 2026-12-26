@@ -1,4 +1,4 @@
-name: Test
+name: CI
 
 on:
   pull_request:
@@ -6,6 +6,10 @@ on:
     branches:
       - main
   workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -24,27 +28,24 @@ jobs:
           rm -rf /var/lib/apt/lists/*
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Cache cargo
-        uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            backend/target
-          key: cargo-${{ hashFiles('backend/Cargo.lock') }}
+          key: ci-linux-x64-1.91
+          workspaces: backend
+          cache-bin: false
       - name: Test
         run: cargo test --locked --manifest-path backend/Cargo.toml
 
   frontend:
     name: frontend unit tests and build
     runs-on: ubuntu-24.04
-    container:
-      image: node:22-alpine
     steps:
-      - name: Install git for checkout
-        run: apk add --no-cache git
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - name: Install dependencies
         working-directory: frontend
         run: npm ci --no-audit --no-fund

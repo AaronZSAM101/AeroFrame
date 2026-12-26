@@ -23,7 +23,7 @@ macOS 本机推荐桌面版；需要单个可执行文件用单文件应用；�
 
 ### Windows 和 Linux 原生桌面测试版
 
-从 [桌面构建任务](https://github.com/AaronZSAM101/AeroFrame/actions/workflows/desktop.yml) 下载对应分支的测试产物。完整解压后保留同目录的 `aeroframe-server` 和 `Sources`。
+从 [Release 工作流](https://github.com/AaronZSAM101/AeroFrame/actions/workflows/desktop.yml) 下载手动构建或版本标签对应的桌面测试包。完整解压后保留同目录的 `aeroframe-server` 和 `Sources`。
 
 - Windows x64 使用 `AeroFrame-Desktop-windows-x64.zip`，运行 `aeroframe-desktop.exe`，需要 WebView2 Runtime。
 - Linux x64 / ARM64 使用 `AeroFrame-Desktop-linux-x64.tar.gz` 或 `AeroFrame-Desktop-linux-arm64.tar.gz`，运行 `./aeroframe-desktop`。构建基于 Ubuntu 24.04，需要 WebKitGTK 4.1、GTK 3 和 Ayatana AppIndicator。

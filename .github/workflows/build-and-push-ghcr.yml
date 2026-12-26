@@ -1,4 +1,4 @@
-name: Build and Push Multi-Arch Image (Native Speed)
+name: Docker
 
 on:
   push:
@@ -83,8 +83,8 @@ jobs:
           build-args: |
             PHOTO_VIEWER_VERSION=${{ steps.tags.outputs.display_tag }}
             PHOTO_VIEWER_VERSION_SOURCE=ghcr
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=aeroframe-${{ matrix.arch }}
+          cache-to: type=gha,scope=aeroframe-${{ matrix.arch }},mode=max
 
   manifest:
     name: Create multi-arch tags

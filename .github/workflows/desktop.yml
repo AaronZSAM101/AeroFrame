@@ -1,16 +1,6 @@
-name: Build desktop applications
+name: Release
 
 on:
-  pull_request:
-    paths:
-      - 'backend/**'
-      - 'frontend/**'
-      - 'desktop/**'
-      - 'ops/prepare-desktop-sidecar.py'
-      - 'ops/package-desktop.py'
-      - 'verify/desktop-smoke.py'
-      - 'verify/native-window.py'
-      - '.github/workflows/desktop.yml'
   push:
     tags: ['v*']
   workflow_dispatch:
@@ -19,24 +9,61 @@ permissions:
   contents: read
 
 jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Test and build shared frontend
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          if-no-files-found: error
+          include-hidden-files: true
+
   build:
+    needs: frontend
+    name: ${{ matrix.label }} (${{ matrix.package }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: macos-15
+            package: both
             target: aarch64-apple-darwin
             label: macos-arm64
           - runner: macos-15-intel
+            package: both
             target: x86_64-apple-darwin
             label: macos-x64
           - runner: windows-2022
+            package: both
             target: x86_64-pc-windows-msvc
             label: windows-x64
           - runner: ubuntu-24.04
+            package: desktop
             target: x86_64-unknown-linux-gnu
             label: linux-x64
           - runner: ubuntu-24.04-arm
+            package: desktop
+            target: aarch64-unknown-linux-gnu
+            label: linux-arm64
+          - runner: ubuntu-22.04
+            package: standalone
+            target: x86_64-unknown-linux-gnu
+            label: linux-x64
+          - runner: ubuntu-22.04-arm
+            package: standalone
             target: aarch64-unknown-linux-gnu
             label: linux-arm64
     runs-on: ${{ matrix.runner }}
@@ -46,35 +73,69 @@ jobs:
       PHOTO_VIEWER_VERSION_SOURCE: local
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
       - uses: actions/setup-node@v4
+        if: matrix.package != 'standalone'
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            desktop/package-lock.json
+          cache-dependency-path: desktop/package-lock.json
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
       - name: Install Linux WebView dependencies
-        if: runner.os == 'Linux'
+        if: matrix.package == 'desktop'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libwayland-dev xvfb xauth libimage-exiftool-perl
+      - name: Install Linux dialog build dependencies
+        if: matrix.package == 'standalone'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev
       - name: Install Rust
         shell: bash
         run: |
           rustup toolchain install 1.97.1 --profile minimal
           rustup default 1.97.1
-      - name: Build and test frontend
-        working-directory: frontend
-        run: |
-          npm ci --no-audit --no-fund
-          npm test
-          npm run build
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ${{ matrix.runner }}-${{ matrix.target }}-1.97.1
+          cache-bin: false
+          workspaces: |
+            backend
+            desktop/src-tauri
+      - name: Test standalone backend and embedded frontend
+        if: matrix.package != 'desktop'
+        env:
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: cargo test --locked --manifest-path backend/Cargo.toml --features standalone
+      - name: Build Linux standalone server
+        if: matrix.package == 'standalone'
+        run: cargo build --release --locked --manifest-path backend/Cargo.toml --features standalone --target ${{ matrix.target }}
+      # The sidecar build leaves the same executable in backend/target for standalone packaging.
+      - name: Build embedded sidecar
+        if: matrix.package != 'standalone'
+        run: python ops/prepare-desktop-sidecar.py --target ${{ matrix.target }} --skip-frontend
+      - name: Package application
+        if: matrix.package != 'desktop'
+        run: python ops/package-standalone.py --target ${{ matrix.target }} --label ${{ matrix.label }}
+      - name: Verify packaged executable without external frontend
+        if: matrix.package != 'desktop'
+        run: python verify/standalone-smoke.py --artifact dist/AeroFrame-${{ matrix.label }}.zip --frontend frontend/dist
+      - uses: actions/upload-artifact@v4
+        if: matrix.package != 'desktop'
+        with:
+          if-no-files-found: error
+          name: AeroFrame-${{ matrix.label }}
+          path: |
+            dist/AeroFrame-${{ matrix.label }}.zip
+            dist/AeroFrame-${{ matrix.label }}.sha256
+
       - name: Set release version
         shell: bash
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: matrix.package != 'standalone' && startsWith(github.ref, 'refs/tags/v')
         run: |
           python3 - <<'PY'
           import json, os, pathlib, re
@@ -87,30 +148,32 @@ jobs:
           config['version'] = version
           path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
           PY
-      - name: Build embedded sidecar
-        run: python ops/prepare-desktop-sidecar.py --target ${{ matrix.target }} --skip-frontend
       - name: Check shared RAW preview selection
+        if: matrix.package == 'desktop'
         env:
           CARGO_PROFILE_TEST_DEBUG: '0'
         run: cargo test --locked --manifest-path backend/Cargo.toml --features standalone --lib embedded::tests
       - name: Install Tauri CLI
+        if: matrix.package != 'standalone'
         working-directory: desktop
         run: npm ci --no-audit --no-fund
       - name: Test desktop shell
+        if: matrix.package != 'standalone'
         run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
       - name: Build desktop app
         if: runner.os == 'macOS'
         run: npm --prefix desktop run build -- --target ${{ matrix.target }}
       - name: Build native Windows and Linux windows
-        if: runner.os != 'macOS'
+        if: runner.os != 'macOS' && matrix.package != 'standalone'
         run: npm --prefix desktop run build -- --no-bundle --target ${{ matrix.target }}
       - name: Package native desktop app
+        if: matrix.package != 'standalone'
         run: python ops/package-desktop.py --target ${{ matrix.target }} --label ${{ matrix.label }}
       - name: Check Windows window and embedded server
         if: runner.os == 'Windows'
         run: python verify/native-window.py dist/AeroFrame-Desktop-${{ matrix.label }}.zip
       - name: Check Linux window and embedded server
-        if: runner.os == 'Linux'
+        if: matrix.package == 'desktop'
         run: xvfb-run -a python verify/native-window.py dist/AeroFrame-Desktop-${{ matrix.label }}.tar.gz
       - name: Verify packaged app, DMG and sidecar shutdown
         if: runner.os == 'macOS'
@@ -118,7 +181,9 @@ jobs:
           RUST_LOG: photo_viewer=info
         run: python verify/desktop-smoke.py --artifact dist/AeroFrame-Desktop-${{ matrix.label }}.zip --dmg dist/AeroFrame-Desktop-${{ matrix.label }}.dmg --label ${{ matrix.label }}
       - uses: actions/upload-artifact@v4
+        if: matrix.package != 'standalone'
         with:
+          if-no-files-found: error
           name: AeroFrame-Desktop-${{ matrix.label }}
           path: |
             dist/AeroFrame-Desktop-${{ matrix.label }}.zip*
@@ -136,13 +201,18 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: 'AeroFrame-*'
           path: artifacts
           merge-multiple: true
-      - name: Attach desktop applications to release
+      - name: Attach applications to release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
-            || true
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            flags=()
+            if [[ "${GITHUB_REF_NAME%%+*}" == *-* ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${flags[@]}"
+          fi
           gh release upload "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
