@@ -18,7 +18,10 @@ lock = tomllib.loads((root / 'backend/Cargo.lock').read_text())
 package = next(p for p in lock['package'] if p['name'] == 'rawler')
 filename = f"rawler-{package['version']}.crate"
 cargo_home = Path(os.environ.get('CARGO_HOME', str(Path.home() / '.cargo')))
-candidates = list((cargo_home / 'registry/cache').glob(f'*/{filename}'))
+if 'AEROFRAME_SOURCE_DIR' in os.environ:
+    candidates = [Path(os.environ['AEROFRAME_SOURCE_DIR']) / filename]
+else:
+    candidates = list((cargo_home / 'registry/cache').glob(f'*/{filename}'))
 source = next((p for p in candidates if hashlib.sha256(p.read_bytes()).hexdigest() == package['checksum']), None)
 if source is None:
     raise SystemExit('matching rawler source crate missing; run cargo fetch --locked in backend first')

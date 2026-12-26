@@ -1,28 +1,76 @@
 name: Release
+run-name: Release ${{ inputs.release_tag || github.ref_name }} (${{ github.event_name == 'push' && 'dispatch' || 'build' }})
 
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing version tag (leave blank for test packages)
+        type: string
+      release_sha:
+        description: Expected tagged commit
+        type: string
 
 permissions:
   contents: read
 
 jobs:
+  # GitHub cache writes belong to the triggering ref. Run tagged builds on
+  # main and check out the immutable tagged SHA in every build job.
+  dispatch:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref=main
+          # Unmerged release branches keep their own isolated tag cache.
+          base=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .merge_base_commit.sha)
+          if [[ "$base" != "$GITHUB_SHA" ]]; then ref="$GITHUB_REF_NAME"; fi
+          gh workflow run desktop.yml --repo "$GITHUB_REPOSITORY" --ref "$ref" \
+            -f release_tag="$GITHUB_REF_NAME" -f release_sha="$GITHUB_SHA"
+
   frontend:
+    if: github.event_name == 'workflow_dispatch'
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      beta: ${{ steps.source.outputs.beta }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify release commit
+        id: source
+        env:
+          TAG: ${{ inputs.release_tag }}
+          EXPECTED: ${{ inputs.release_sha }}
+        run: |
+          if [[ -n "$TAG" ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == "refs/tags/$TAG" ]] || exit 1
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 1
+            sha=$(git rev-parse "refs/tags/$TAG^{commit}")
+            [[ "$sha" == "$EXPECTED" ]] || exit 1
+            git merge-base --is-ancestor "$sha" HEAD
+            git checkout --detach "$sha"
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [[ "$TAG" == *-beta* ]]; then echo 'beta=true' >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Test and build shared frontend
+      - name: Build shared frontend
         working-directory: frontend
         run: |
           npm ci --no-audit --no-fund
-          npm test
           npm run build
       - uses: actions/upload-artifact@v4
         with:
@@ -50,29 +98,15 @@ jobs:
             package: both
             target: x86_64-pc-windows-msvc
             label: windows-x64
-          - runner: ubuntu-24.04
-            package: desktop
-            target: x86_64-unknown-linux-gnu
-            label: linux-x64
-          - runner: ubuntu-24.04-arm
-            package: desktop
-            target: aarch64-unknown-linux-gnu
-            label: linux-arm64
-          - runner: ubuntu-22.04
-            package: standalone
-            target: x86_64-unknown-linux-gnu
-            label: linux-x64
-          - runner: ubuntu-22.04-arm
-            package: standalone
-            target: aarch64-unknown-linux-gnu
-            label: linux-arm64
     runs-on: ${{ matrix.runner }}
-    env:
+    env: &build-env
       MACOSX_DEPLOYMENT_TARGET: '11.0'
-      PHOTO_VIEWER_VERSION: ${{ github.ref_name }}-${{ github.sha }}
+      PHOTO_VIEWER_VERSION: ${{ inputs.release_tag || github.ref_name }}-${{ needs.frontend.outputs.sha }}
       PHOTO_VIEWER_VERSION_SOURCE: local
-    steps:
+    steps: &package-steps
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.frontend.outputs.sha }}
       - uses: actions/download-artifact@v4
         with:
           name: frontend-dist
@@ -90,7 +124,7 @@ jobs:
         if: runner.os == 'Windows'
       - name: Install Linux WebView dependencies
         if: matrix.package == 'desktop'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libwayland-dev xvfb xauth libimage-exiftool-perl
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libwayland-client0 xvfb xauth libimage-exiftool-perl
       - name: Install Linux dialog build dependencies
         if: matrix.package == 'standalone'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev
@@ -99,24 +133,23 @@ jobs:
         run: |
           rustup toolchain install 1.97.1 --profile minimal
           rustup default 1.97.1
+      - name: Disable full backend LTO for beta builds
+        if: needs.frontend.outputs.beta == 'true' && matrix.package != 'desktop'
+        shell: bash
+        run: echo 'CARGO_PROFILE_RELEASE_LTO=false' >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: ${{ matrix.runner }}-${{ matrix.target }}-1.97.1
+          key: ${{ matrix.runner }}-${{ matrix.target }}-1.97.1-${{ matrix.package != 'desktop' && needs.frontend.outputs.beta == 'true' && 'beta' || 'stable' }}
           cache-bin: false
           workspaces: |
             backend
             desktop/src-tauri
-      - name: Test standalone backend and embedded frontend
-        if: matrix.package != 'desktop'
-        env:
-          CARGO_PROFILE_TEST_DEBUG: '0'
-        run: cargo test --locked --manifest-path backend/Cargo.toml --features standalone
       - name: Build Linux standalone server
         if: matrix.package == 'standalone'
         run: cargo build --release --locked --manifest-path backend/Cargo.toml --features standalone --target ${{ matrix.target }}
       # The sidecar build leaves the same executable in backend/target for standalone packaging.
       - name: Build embedded sidecar
-        if: matrix.package != 'standalone'
+        if: matrix.package == 'both'
         run: python ops/prepare-desktop-sidecar.py --target ${{ matrix.target }} --skip-frontend
       - name: Package application
         if: matrix.package != 'desktop'
@@ -133,13 +166,28 @@ jobs:
             dist/AeroFrame-${{ matrix.label }}.zip
             dist/AeroFrame-${{ matrix.label }}.sha256
 
+      - uses: actions/download-artifact@v4
+        if: matrix.package == 'desktop'
+        with:
+          name: AeroFrame-${{ matrix.label }}
+          path: server
+      - name: Reuse verified Ubuntu 22.04 server and decoder source
+        if: matrix.package == 'desktop'
+        working-directory: server
+        run: |
+          sha256sum -c AeroFrame-${{ matrix.label }}.sha256
+          unzip -q AeroFrame-${{ matrix.label }}.zip AeroFrame 'Sources/rawler-*.crate'
+          install -Dm755 AeroFrame ../desktop/src-tauri/binaries/aeroframe-server-${{ matrix.target }}
+          echo "AEROFRAME_SOURCE_DIR=$PWD/Sources" >> "$GITHUB_ENV"
       - name: Set release version
         shell: bash
-        if: matrix.package != 'standalone' && startsWith(github.ref, 'refs/tags/v')
+        if: matrix.package != 'standalone' && inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           python3 - <<'PY'
           import json, os, pathlib, re
-          tag = os.environ['GITHUB_REF_NAME']
+          tag = os.environ['RELEASE_TAG']
           version = tag[1:] if tag.startswith('v') else tag
           if not re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?', version):
               raise SystemExit(f'tag {tag} is not a semantic version')
@@ -148,18 +196,10 @@ jobs:
           config['version'] = version
           path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
           PY
-      - name: Check shared RAW preview selection
-        if: matrix.package == 'desktop'
-        env:
-          CARGO_PROFILE_TEST_DEBUG: '0'
-        run: cargo test --locked --manifest-path backend/Cargo.toml --features standalone --lib embedded::tests
       - name: Install Tauri CLI
         if: matrix.package != 'standalone'
         working-directory: desktop
         run: npm ci --no-audit --no-fund
-      - name: Test desktop shell
-        if: matrix.package != 'standalone'
-        run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml
       - name: Build desktop app
         if: runner.os == 'macOS'
         run: npm --prefix desktop run build -- --target ${{ matrix.target }}
@@ -192,9 +232,59 @@ jobs:
             dist/AeroFrame-Desktop-${{ matrix.label }}.dmg
             dist/AeroFrame-Desktop-${{ matrix.label }}.dmg.sha256
 
+  linux-server:
+    needs: frontend
+    name: ${{ matrix.label }} (${{ matrix.package }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            package: standalone
+            target: x86_64-unknown-linux-gnu
+            label: linux-x64
+          - runner: ubuntu-22.04-arm
+            package: standalone
+            target: aarch64-unknown-linux-gnu
+            label: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    env: *build-env
+    steps: *package-steps
+
+  linux-desktop:
+    needs: [frontend, linux-server]
+    name: ${{ matrix.label }} (${{ matrix.package }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            package: desktop
+            target: x86_64-unknown-linux-gnu
+            label: linux-x64
+          - runner: ubuntu-24.04-arm
+            package: desktop
+            target: aarch64-unknown-linux-gnu
+            label: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    env: *build-env
+    steps: *package-steps
+
+  docker:
+    if: inputs.release_tag != ''
+    needs: frontend
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build-and-push-ghcr.yml
+    with:
+      tag: ${{ inputs.release_tag }}
+      sha: ${{ needs.frontend.outputs.sha }}
+      beta: ${{ needs.frontend.outputs.beta == 'true' }}
+
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    if: inputs.release_tag != ''
+    needs: [build, linux-desktop]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -206,13 +296,14 @@ jobs:
           merge-multiple: true
       - name: Attach applications to release
         env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null; then
             flags=()
-            if [[ "${GITHUB_REF_NAME%%+*}" == *-* ]]; then
+            if [[ "${RELEASE_TAG%%+*}" == *-* ]]; then
               flags+=(--prerelease)
             fi
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${flags[@]}"
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${flags[@]}"
           fi
-          gh release upload "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$RELEASE_TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber

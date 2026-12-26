@@ -4,6 +4,12 @@ AeroFrame 是一个轻量的照片浏览和管理工具，面向航空摄影师�
 
 完整的功能、部署、配置和开发文档在 [AeroFrame Wiki](https://github.com/AaronZSAM101/AeroFrame/wiki)。
 
+## 构建与发布
+
+PR 和主分支的 CI 集中执行前端、服务端和桌面壳测试。推送版本标签（如 `v0.2.0-beta.3`）后，Release 的 `dispatch` 任务启动 `build` 任务。已进入 main 的提交共享主分支缓存，其他提交使用标签隔离的缓存。构建会校验标签对应的提交，Beta 关闭后端完整 LTO，正式版保留完整 LTO。
+
+每次发布生成五个平台的桌面包和单文件包，并发布双架构 Docker 镜像。Linux 桌面包复用同架构 Ubuntu 22.04 单文件包中的服务端，在 Ubuntu 24.04 验证窗口和服务启动。手动运行 Release 时留空两个参数可仅构建应用测试包。
+
 ## 快速开始
 
 macOS 本机推荐桌面版；需要单个可执行文件用单文件应用；服务器、NAS 或浏览器访问用 Docker / Podman。
